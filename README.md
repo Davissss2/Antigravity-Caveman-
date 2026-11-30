@@ -15,8 +15,9 @@ Antigravity Caveman is a lightweight, zero-dependency extension that optimizes c
 ## ⚡ Key Features
 
 - **🚀 Token Reduction**: Cut ~65–90% of output tokens depending on intensity level (`full`, `ultra`, `nano`) for faster responses.
-- **🛡️ Native Antigravity Quota Guard (`PreToolUse`)**: Ultra-fast (<15 ms Node) hook blocks accidental full reads of lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`), minified bundles (`*.min.js`, `*.map`), and >350 KB unranged files — saving 20k–80k input tokens per prevented read.
+- **🛡️ Native Antigravity Quota Guard (`PreToolUse`)**: Ultra-fast (<15 ms Node) hook blocks accidental full reads of lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`), minified bundles (`*.min.js`, `*.map`), >350 KB unranged files, and direct `.png/.jpg/.webp` image reads in heavy sessions (protecting Prompt Cache against 3–7x TTFT/quota spikes).
 - **⏱️ Zero-Token Context Watchdog (`PreInvocation`)**: Monitors transcript growth and alerts the user via `user_markdown` when `/compact` is recommended — injecting **0 tokens** to the model and never breaking Prompt Cache.
+- **🎛️ Visual IDE Settings + Auto-Sync Plugin**: Configure all guard/watchdog thresholds and offline compression mode from VS Code Settings UI (`antigravityCaveman.*`), auto-synced to the native plugin on every upgrade.
 - **🩺 Token Overhead Auditor**: Scans `~/.gemini/config/` and workspace `.agents/` to expose bloated always-on rules, duplicate skills, and slow synchronous Python hooks.
 - **📂 One-Click Offline File Compression**: Compress markdown/text docs (`CLAUDE.md`, notes) via local deterministic mode (`--local`, **0 API key / 0 tokens**) or Claude LLM (`--llm`) with automatic verified out-of-tree backups.
 - **🌐 Universal Language Support**: Compresses style, not language — Spanish, English, Portuguese, French, etc. stay intact.
@@ -88,10 +89,17 @@ This generates `antigravity-caveman-<version>.vsix` ready to install via `Instal
 - **Python 3** in `PATH` (`python`, `python3`, or Windows `py -3`).
 - **Offline mode works out of the box** (zero API key, zero external tokens). If `ANTHROPIC_API_KEY` or `claude` CLI is present, `--auto` uses LLM compression; pass `--local` to force offline compression.
 
-### Native Antigravity Plugin Environment Flags
-- `CAVEMAN_QUOTA_GUARD=0`: Disable `read_file` lockfile/bloat guard.
-- `CAVEMAN_MAX_UNRANGED_KB=350`: Custom KB threshold for unranged `read_file` calls.
-- `CAVEMAN_WATCHDOG=0`: Disable zero-token `/compact` context watchdog.
+### Settings & Environment Overrides
+Configure directly in **IDE Settings → Extensions → Antigravity Caveman** (`antigravityCaveman.*`), synced automatically to `~/.gemini/config/plugins/antigravity-caveman/config.json`:
+- `antigravityCaveman.compress.mode`: `auto` | `local` | `llm`
+- `antigravityCaveman.quotaGuard.enabled` / `maxUnrangedKB` (350) / `imageGuardSessionKB` (500)
+- `antigravityCaveman.watchdog.enabled` / `tier1KB` (500) / `tier2KB` (1000) / `turnWarn` (20)
+- `antigravityCaveman.statusBar.showSessionSize`: show passive `~XXk` session badge on focus
+
+Environment variables (`CAVEMAN_QUOTA_GUARD=0`, `CAVEMAN_MAX_UNRANGED_KB`, `CAVEMAN_IMAGE_GUARD_KB`, `CAVEMAN_WATCHDOG=0`) override `config.json`.
+
+### Automated Publishing (GitHub Releases + Open VSX)
+Pushing a `v*` tag triggers [release.yml](https://github.com/Davissss2/Antigravity-Caveman-/blob/master/.github/workflows/release.yml) to build and attach the `.vsix` to GitHub Releases — and automatically publishes to **Open VSX** when the `OVSX_PAT` repository secret is configured.
 
 ---
 

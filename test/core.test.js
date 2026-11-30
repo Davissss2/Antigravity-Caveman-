@@ -19,7 +19,10 @@ const {
   estimateSavings,
   checkReadFileQuota,
   evaluateWatchdog,
-  auditAntigravityOverhead
+  auditAntigravityOverhead,
+  DEFAULT_PLUGIN_CONFIG,
+  loadPluginConfig,
+  formatSessionBadge
 } = require('../lib/core');
 
 test('buildCavemanBlock includes markers, valid intensity, and stays compact (<150 est tokens)', () => {
@@ -107,6 +110,45 @@ test('checkReadFileQuota blocks lockfiles, minified assets, and huge unranged fi
   assert.equal(checkReadFileQuota({ Path: '/repo/huge.json' }, () => 500 * 1024).decision, 'deny');
   assert.equal(checkReadFileQuota({ Path: '/repo/huge.json', StartLine: 1, EndLine: 100 }, () => 500 * 1024).decision, 'allow');
   assert.equal(checkReadFileQuota({ Path: '/repo/src/index.js' }, () => 8 * 1024).decision, 'allow');
+});
+
+test('checkReadFileQuota blocks direct image reads only in heavy sessions to protect Prompt Cache', () => {
+  const smallSession = checkReadFileQuota(
+    { Path: '/repo/screenshot.png' },
+    () => 40 * 1024,
+    { transcriptSizeBytes: 120 * 1024, imageGuardSessionBytes: 500 * 1024 }
+  );
+  assert.equal(smallSession.decision, 'allow');
+
+  const heavySession = checkReadFileQuota(
+    { Path: '/repo/screenshot.png' },
+    () => 40 * 1024,
+    { transcriptSizeBytes: 600 * 1024, imageGuardSessionBytes: 500 * 1024 }
+  );
+  assert.equal(heavySession.decision, 'deny');
+  assert.ok(heavySession.reason.includes('Prompt Cache'));
+});
+
+test('loadPluginConfig merges valid config.json and falls back cleanly on missing/invalid file', () => {
+  const def = loadPluginConfig(null);
+  assert.equal(def.maxUnrangedKB, DEFAULT_PLUGIN_CONFIG.maxUnrangedKB);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'caveman-cfg-'));
+  try {
+    const cfgPath = path.join(tmp, 'config.json');
+    fs.writeFileSync(cfgPath, JSON.stringify({ maxUnrangedKB: 200, watchdogEnabled: false }));
+    const loaded = loadPluginConfig(cfgPath);
+    assert.equal(loaded.maxUnrangedKB, 200);
+    assert.equal(loaded.watchdogEnabled, false);
+    assert.equal(loaded.quotaGuardEnabled, true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('formatSessionBadge formats compact token estimate only above threshold', () => {
+  assert.equal(formatSessionBadge(10 * 1024), '');
+  assert.equal(formatSessionBadge(450 * 1024), ' · ~100k');
 });
 
 test('evaluateWatchdog warns once per tier and stays silent below thresholds', () => {

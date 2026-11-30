@@ -2,7 +2,7 @@
   "name": "antigravity-caveman",
   "displayName": "🦖 Antigravity Caveman",
   "description": "Toggle caveman token compression for Antigravity AI — adds a status bar menu to activate/deactivate directly in the IDE",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "publisher": "Davissss2",
   "license": "MIT",
   "homepage": "https://github.com/Davissss2/Antigravity-Caveman-#readme",
@@ -75,7 +75,69 @@
         "command": "caveman.installPlugin",
         "title": "🛡️ Caveman: Install/Update Quota Guard Plugin"
       }
-    ]
+    ],
+    "configuration": {
+      "title": "Antigravity Caveman",
+      "properties": {
+        "antigravityCaveman.defaultIntensity": {
+          "type": "string",
+          "enum": ["lite", "full", "ultra", "nano", "wenyan-lite", "wenyan-full", "wenyan-ultra"],
+          "default": "full",
+          "description": "Default Caveman compression intensity."
+        },
+        "antigravityCaveman.compress.mode": {
+          "type": "string",
+          "enum": ["auto", "local", "llm"],
+          "default": "auto",
+          "description": "Compression backend for Compress Active File: 'local' (offline, 0 tokens), 'llm' (Claude API/CLI), or 'auto'."
+        },
+        "antigravityCaveman.quotaGuard.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable PreToolUse Quota Guard blocking lockfiles, minified assets, huge unranged reads, and heavy-session direct images."
+        },
+        "antigravityCaveman.quotaGuard.maxUnrangedKB": {
+          "type": "number",
+          "default": 350,
+          "minimum": 50,
+          "description": "Maximum file size (KB) allowed for unranged read_file calls before Quota Guard blocks."
+        },
+        "antigravityCaveman.quotaGuard.imageGuardSessionKB": {
+          "type": "number",
+          "default": 500,
+          "minimum": 100,
+          "description": "Session transcript size (KB) above which direct image reads are blocked to protect Prompt Cache (suggests subagent delegation)."
+        },
+        "antigravityCaveman.watchdog.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable zero-token PreInvocation Context Watchdog (/compact reminder via user_markdown)."
+        },
+        "antigravityCaveman.watchdog.tier1KB": {
+          "type": "number",
+          "default": 500,
+          "minimum": 100,
+          "description": "Transcript log size (KB) triggering first /compact recommendation."
+        },
+        "antigravityCaveman.watchdog.tier2KB": {
+          "type": "number",
+          "default": 1000,
+          "minimum": 200,
+          "description": "Transcript log size (KB) triggering high-priority /compact warning."
+        },
+        "antigravityCaveman.watchdog.turnWarn": {
+          "type": "number",
+          "default": 20,
+          "minimum": 5,
+          "description": "Invocation count triggering first /compact recommendation."
+        },
+        "antigravityCaveman.statusBar.showSessionSize": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show approximate active session token size badge in the Status Bar (updated passively on focus)."
+        }
+      }
+    }
   },
   "scripts": {
     "lint": "node --check extension.js && node --check lib/core.js && node --check hooks/quota-guard.js && node --check hooks/context-watchdog.js",

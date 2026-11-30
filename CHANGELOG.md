@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.1.0
+
+- **Image Cache-Killer Guard**: `hooks/quota-guard.js` now detects direct reads of `.png/.jpg/.webp/.gif` images when the active session transcript exceeds `imageGuardSessionKB` (default 500 KB / ~110k tokens) and blocks them with a prompt-cache protection hint (delegate to read-only subagent or `/compact`).
+- **Visual IDE Settings (`contributes.configuration`)**: Added `antigravityCaveman.*` settings for compression mode (`auto|local|llm`), Quota Guard thresholds, Watchdog tiers, and Status Bar session badge — synced live to `~/.gemini/config/plugins/antigravity-caveman/config.json`.
+- **Auto-Sync Installed Plugin**: Extension activation automatically upgrades installed plugin hooks/libs whenever a newer `.vsix` version is installed.
+- **Status Bar Session Badge**: Passively shows approximate active session size (`· ~XXk`) on window focus with zero background polling.
+- **Open VSX Release Automation**: Added optional `ovsx publish` step to `.github/workflows/release.yml` (activates when `OVSX_PAT` secret is set).
+
 ## 2.0.0
 
 - **Native Antigravity Plugin (`plugin.json` + `hooks.json`)**: Adds zero-dependency, <15 ms Node lifecycle hooks installable directly via `🛡️ Caveman: Install/Update Quota Guard Plugin`:

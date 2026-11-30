@@ -1,7 +1,8 @@
 'use strict';
 
 const fs = require('fs');
-const { checkReadFileQuota } = require('../lib/core');
+const path = require('path');
+const { checkReadFileQuota, loadPluginConfig } = require('../lib/core');
 
 function readStdin() {
   return new Promise((resolve) => {
@@ -13,8 +14,17 @@ function readStdin() {
   });
 }
 
+function safeStatSize(filePath) {
+  try {
+    return fs.statSync(filePath).size;
+  } catch (_) {
+    return null;
+  }
+}
+
 async function main() {
-  if (process.env.CAVEMAN_QUOTA_GUARD === '0') {
+  const cfg = loadPluginConfig(path.join(__dirname, '..', 'config.json'));
+  if (process.env.CAVEMAN_QUOTA_GUARD === '0' || !cfg.quotaGuardEnabled) {
     process.stdout.write('{}');
     return;
   }
@@ -34,14 +44,15 @@ async function main() {
   }
 
   const args = (payload.toolCall && payload.toolCall.args) || {};
-  const maxKb = Number(process.env.CAVEMAN_MAX_UNRANGED_KB) || 350;
-  const verdict = checkReadFileQuota(args, (filePath) => {
-    try {
-      return fs.statSync(filePath).size;
-    } catch (_) {
-      return null;
-    }
-  }, { maxUnrangedBytes: maxKb * 1024 });
+  const maxKb = Number(process.env.CAVEMAN_MAX_UNRANGED_KB) || Number(cfg.maxUnrangedKB) || 350;
+  const imageGuardKb = Number(process.env.CAVEMAN_IMAGE_GUARD_KB) || Number(cfg.imageGuardSessionKB) || 500;
+  const transcriptSizeBytes = payload.transcriptPath ? safeStatSize(payload.transcriptPath) : null;
+
+  const verdict = checkReadFileQuota(args, safeStatSize, {
+    maxUnrangedBytes: maxKb * 1024,
+    imageGuardSessionBytes: imageGuardKb * 1024,
+    transcriptSizeBytes
+  });
 
   if (verdict.decision === 'deny') {
     process.stdout.write(JSON.stringify({

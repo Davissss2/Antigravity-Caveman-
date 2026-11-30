@@ -17,7 +17,8 @@ const {
   isCompressibleFile,
   parseSessionLog,
   estimateSavings,
-  auditAntigravityOverhead
+  auditAntigravityOverhead,
+  formatSessionBadge
 } = require('./lib/core');
 
 // ── Paths ──────────────────────────────────────────────────────────────────
@@ -124,15 +125,94 @@ function removeFromAgentsMd() {
   }
 }
 
-// ── Status bar ─────────────────────────────────────────────────────────────
+// ── Settings & Status bar ──────────────────────────────────────────────────
+function getExtensionConfig() {
+  const cfg = vscode.workspace.getConfiguration('antigravityCaveman');
+  return {
+    defaultIntensity: cfg.get('defaultIntensity', 'full'),
+    compressMode: cfg.get('compress.mode', 'auto'),
+    quotaGuardEnabled: cfg.get('quotaGuard.enabled', true),
+    maxUnrangedKB: cfg.get('quotaGuard.maxUnrangedKB', 350),
+    imageGuardSessionKB: cfg.get('quotaGuard.imageGuardSessionKB', 500),
+    watchdogEnabled: cfg.get('watchdog.enabled', true),
+    watchdogTier1KB: cfg.get('watchdog.tier1KB', 500),
+    watchdogTier2KB: cfg.get('watchdog.tier2KB', 1000),
+    watchdogTurnWarn: cfg.get('watchdog.turnWarn', 20),
+    showSessionSize: cfg.get('statusBar.showSessionSize', true)
+  };
+}
+
+function writePluginConfigFile() {
+  if (!fs.existsSync(PLUGIN_DEST_DIR)) return;
+  try {
+    const extCfg = getExtensionConfig();
+    const pluginCfg = {
+      quotaGuardEnabled: extCfg.quotaGuardEnabled,
+      maxUnrangedKB: extCfg.maxUnrangedKB,
+      imageGuardSessionKB: extCfg.imageGuardSessionKB,
+      watchdogEnabled: extCfg.watchdogEnabled,
+      watchdogTier1KB: extCfg.watchdogTier1KB,
+      watchdogTier2KB: extCfg.watchdogTier2KB,
+      watchdogTurnWarn: extCfg.watchdogTurnWarn,
+      compressMode: extCfg.compressMode
+    };
+    fs.writeFileSync(path.join(PLUGIN_DEST_DIR, 'config.json'), JSON.stringify(pluginCfg, null, 2) + '\n', 'utf-8');
+  } catch (_) {
+    // Ignore config sync failures
+  }
+}
+
+function syncNativePluginFiles(extensionPath) {
+  fs.mkdirSync(PLUGIN_DEST_DIR, { recursive: true });
+  const itemsToCopy = ['plugin.json', 'hooks.json', 'icon.png', 'hooks', 'lib'];
+  for (const item of itemsToCopy) {
+    const src = path.join(extensionPath, item);
+    const dest = path.join(PLUGIN_DEST_DIR, item);
+    if (fs.existsSync(src)) {
+      fs.cpSync(src, dest, { recursive: true, force: true });
+    }
+  }
+  writePluginConfigFile();
+}
+
+function autoSyncInstalledPlugin(extensionPath) {
+  const destManifestPath = path.join(PLUGIN_DEST_DIR, 'plugin.json');
+  const srcManifestPath = path.join(extensionPath, 'plugin.json');
+  if (!fs.existsSync(destManifestPath) || !fs.existsSync(srcManifestPath)) return;
+  try {
+    const installed = JSON.parse(fs.readFileSync(destManifestPath, 'utf-8'));
+    const bundled = JSON.parse(fs.readFileSync(srcManifestPath, 'utf-8'));
+    if (installed.version !== bundled.version) {
+      syncNativePluginFiles(extensionPath);
+    } else if (!fs.existsSync(path.join(PLUGIN_DEST_DIR, 'config.json'))) {
+      writePluginConfigFile();
+    }
+  } catch (_) {
+    // Ignore auto-sync errors
+  }
+}
+
 function updateStatusBar(bar) {
+  const extCfg = getExtensionConfig();
+  let sessionSuffix = '';
+  if (extCfg.showSessionSize) {
+    try {
+      const latest = findLatestSessionLog();
+      if (latest) {
+        sessionSuffix = formatSessionBadge(fs.statSync(latest).size);
+      }
+    } catch (_) {
+      // Ignore stat errors
+    }
+  }
+
   if (isActive()) {
     const intensity = getIntensity();
-    bar.text = `🦖 Caveman: ${intensity}`;
-    bar.tooltip = 'Caveman Mode is ACTIVE — click to change or deactivate';
+    bar.text = `🦖 Caveman: ${intensity}${sessionSuffix}`;
+    bar.tooltip = 'Caveman Mode is ACTIVE — click to change, audit overhead, or deactivate';
     bar.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
   } else {
-    bar.text = '👤 Caveman: off';
+    bar.text = `👤 Caveman: off${sessionSuffix}`;
     bar.tooltip = 'Caveman Mode is OFF — click to activate';
     bar.backgroundColor = undefined;
   }
@@ -292,7 +372,8 @@ async function compressActiveFile(extensionPath) {
     cancellable: false
   }, async () => {
     return new Promise((resolve) => {
-      const child = cp.spawn(python.cmd, [...python.args, '-m', 'scripts', filePath], {
+      const modeFlag = `--${getExtensionConfig().compressMode || 'auto'}`;
+      const child = cp.spawn(python.cmd, [...python.args, '-m', 'scripts', modeFlag, filePath], {
         cwd: skillPath,
         env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
       });
@@ -525,15 +606,7 @@ function showStatsCommand(context) {
 
 function installNativePluginCommand(extensionPath) {
   try {
-    fs.mkdirSync(PLUGIN_DEST_DIR, { recursive: true });
-    const itemsToCopy = ['plugin.json', 'hooks.json', 'icon.png', 'hooks', 'lib'];
-    for (const item of itemsToCopy) {
-      const src = path.join(extensionPath, item);
-      const dest = path.join(PLUGIN_DEST_DIR, item);
-      if (fs.existsSync(src)) {
-        fs.cpSync(src, dest, { recursive: true, force: true });
-      }
-    }
+    syncNativePluginFiles(extensionPath);
     vscode.window.showInformationMessage(
       `🛡️ Antigravity Caveman Plugin installed (${PLUGIN_DEST_DIR}). Quota Guard & Context Watchdog active.`
     );
@@ -586,6 +659,8 @@ function auditOverheadCommand(context) {
 
 // ── Activate extension ─────────────────────────────────────────────────────
 function activate(context) {
+  autoSyncInstalledPlugin(context.extensionPath);
+
   const bar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
   bar.command = 'caveman.menu';
   updateStatusBar(bar);
@@ -596,6 +671,16 @@ function activate(context) {
   context.subscriptions.push(
     vscode.window.onDidChangeWindowState((state) => {
       if (state.focused) updateStatusBar(bar);
+    })
+  );
+
+  // Sync VS Code Settings changes directly into the native plugin config.json
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('antigravityCaveman')) {
+        writePluginConfigFile();
+        updateStatusBar(bar);
+      }
     })
   );
 

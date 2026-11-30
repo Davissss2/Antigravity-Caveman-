@@ -46,3 +46,11 @@ jobs:
               --title "Antigravity Caveman ${TAG}" \
               --generate-notes
           fi
+
+      - name: Publish to Open VSX Registry (optional)
+        if: ${{ secrets.OVSX_PAT != '' }}
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          VSIX_FILE=$(ls -1 *.vsix | head -n 1)
+          npx --yes ovsx publish "$VSIX_FILE" -p "$OVSX_PAT"

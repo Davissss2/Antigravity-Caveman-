@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { evaluateWatchdog } = require('../lib/core');
+const { evaluateWatchdog, loadPluginConfig } = require('../lib/core');
 
 function readStdin() {
   return new Promise((resolve) => {
@@ -39,7 +39,8 @@ function writeState(stateFile, state) {
 }
 
 async function main() {
-  if (process.env.CAVEMAN_WATCHDOG === '0') {
+  const cfg = loadPluginConfig(path.join(__dirname, '..', 'config.json'));
+  if (process.env.CAVEMAN_WATCHDOG === '0' || !cfg.watchdogEnabled) {
     process.stdout.write('{}');
     return;
   }
@@ -66,6 +67,10 @@ async function main() {
     } catch (_) {
       return null;
     }
+  }, {
+    tier1Bytes: (Number(cfg.watchdogTier1KB) || 500) * 1024,
+    tier2Bytes: (Number(cfg.watchdogTier2KB) || 1000) * 1024,
+    turnWarn: Number(cfg.watchdogTurnWarn) || 20
   });
 
   if (result.nextState && result.nextState.lastTier !== prevState.lastTier) {
