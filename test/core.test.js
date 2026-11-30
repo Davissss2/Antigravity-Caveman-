@@ -2,6 +2,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 
 const {
   CAVEMAN_START,
@@ -13,15 +16,19 @@ const {
   parseIntensity,
   isCompressibleFile,
   parseSessionLog,
-  estimateSavings
+  estimateSavings,
+  checkReadFileQuota,
+  evaluateWatchdog,
+  auditAntigravityOverhead
 } = require('../lib/core');
 
-test('buildCavemanBlock includes markers and valid intensity', () => {
+test('buildCavemanBlock includes markers, valid intensity, and stays compact (<150 est tokens)', () => {
   for (const level of Object.keys(INTENSITIES)) {
     const block = buildCavemanBlock(level);
     assert.ok(block.startsWith(CAVEMAN_START));
     assert.ok(block.endsWith(CAVEMAN_END));
     assert.equal(parseIntensity(block), level);
+    assert.ok(block.length / 4 < 170, `block for ${level} should stay compact`);
   }
   assert.equal(parseIntensity(buildCavemanBlock('invalid-level')), 'full');
 });
@@ -90,4 +97,60 @@ test('estimateSavings computes expected ratio and handles zero tokens', () => {
 
   const empty = estimateSavings(0, 'full');
   assert.equal(empty.estSaved, 0);
+});
+
+test('checkReadFileQuota blocks lockfiles, minified assets, and huge unranged files', () => {
+  assert.equal(checkReadFileQuota({ Path: '/repo/package-lock.json' }).decision, 'deny');
+  assert.equal(checkReadFileQuota({ Path: '/repo/package-lock.json', StartLine: 1, EndLine: 50 }).decision, 'allow');
+  assert.equal(checkReadFileQuota({ Path: '/repo/dist/app.min.js' }).decision, 'deny');
+  assert.equal(checkReadFileQuota({ Path: '/repo/bun.lockb', StartLine: 1, EndLine: 10 }).decision, 'deny');
+  assert.equal(checkReadFileQuota({ Path: '/repo/huge.json' }, () => 500 * 1024).decision, 'deny');
+  assert.equal(checkReadFileQuota({ Path: '/repo/huge.json', StartLine: 1, EndLine: 100 }, () => 500 * 1024).decision, 'allow');
+  assert.equal(checkReadFileQuota({ Path: '/repo/src/index.js' }, () => 8 * 1024).decision, 'allow');
+});
+
+test('evaluateWatchdog warns once per tier and stays silent below thresholds', () => {
+  const low = evaluateWatchdog({ transcriptPath: 't.jsonl', invocationNum: 5 }, { lastTier: 0 }, () => 100 * 1024);
+  assert.equal(low.userMarkdown, null);
+  assert.equal(low.nextState.lastTier, 0);
+
+  const tier1 = evaluateWatchdog({ transcriptPath: 't.jsonl', invocationNum: 12 }, { lastTier: 0 }, () => 600 * 1024);
+  assert.ok(tier1.userMarkdown && tier1.userMarkdown.includes('/compact'));
+  assert.equal(tier1.nextState.lastTier, 1);
+
+  const repeat1 = evaluateWatchdog({ transcriptPath: 't.jsonl', invocationNum: 13 }, tier1.nextState, () => 700 * 1024);
+  assert.equal(repeat1.userMarkdown, null);
+
+  const tier2 = evaluateWatchdog({ transcriptPath: 't.jsonl', invocationNum: 18 }, tier1.nextState, () => 1200 * 1024);
+  assert.ok(tier2.userMarkdown && tier2.userMarkdown.includes('High'));
+  assert.equal(tier2.nextState.lastTier, 2);
+});
+
+test('auditAntigravityOverhead detects heavy rules, duplicate skills, and slow Python hooks', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'caveman-audit-'));
+  try {
+    fs.mkdirSync(path.join(tmp, 'rules'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'rules', 'bloated.md'), 'x'.repeat(12000));
+
+    fs.mkdirSync(path.join(tmp, 'skills', 'dup-skill'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'skills', 'dup-skill', 'SKILL.md'), '# Skill');
+
+    const pluginDir = path.join(tmp, 'plugins', 'slow-plugin');
+    fs.mkdirSync(path.join(pluginDir, 'skills', 'dup-skill'), { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, 'skills', 'dup-skill', 'SKILL.md'), '# Skill');
+    fs.writeFileSync(path.join(pluginDir, 'hooks.json'), JSON.stringify({
+      slow: {
+        PreInvocation: [{ type: 'command', command: 'py -3 hook.py' }]
+      }
+    }));
+
+    const report = auditAntigravityOverhead({ configDir: tmp });
+    assert.ok(report.totalRuleTokens >= 3000);
+    assert.equal(report.duplicateSkills.length, 1);
+    assert.equal(report.duplicateSkills[0].name, 'dup-skill');
+    assert.equal(report.slowHooks.length, 1);
+    assert.ok(report.warnings.length >= 3);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

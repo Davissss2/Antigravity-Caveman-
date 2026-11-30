@@ -15,11 +15,13 @@ Antigravity Caveman is a lightweight, zero-dependency extension that optimizes c
 ## ⚡ Key Features
 
 - **🚀 Token Reduction**: Cut ~65–90% of output tokens depending on intensity level (`full`, `ultra`, `nano`) for faster responses.
+- **🛡️ Native Antigravity Quota Guard (`PreToolUse`)**: Ultra-fast (<15 ms Node) hook blocks accidental full reads of lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`), minified bundles (`*.min.js`, `*.map`), and >350 KB unranged files — saving 20k–80k input tokens per prevented read.
+- **⏱️ Zero-Token Context Watchdog (`PreInvocation`)**: Monitors transcript growth and alerts the user via `user_markdown` when `/compact` is recommended — injecting **0 tokens** to the model and never breaking Prompt Cache.
+- **🩺 Token Overhead Auditor**: Scans `~/.gemini/config/` and workspace `.agents/` to expose bloated always-on rules, duplicate skills, and slow synchronous Python hooks.
+- **📂 One-Click Offline File Compression**: Compress markdown/text docs (`CLAUDE.md`, notes) via local deterministic mode (`--local`, **0 API key / 0 tokens**) or Claude LLM (`--llm`) with automatic verified out-of-tree backups.
 - **🌐 Universal Language Support**: Compresses style, not language — Spanish, English, Portuguese, French, etc. stay intact.
-- **🦖 Built-in Status Bar Hub**: Toggle Caveman Mode, switch intensity, or launch any tool directly from the Status Bar QuickPick menu.
-- **📂 One-Click File Compression**: Run the bundled Python compressor on natural language docs (`CLAUDE.md`, markdown notes) to cut input tokens ~46% with automatic out-of-tree backups.
+- **🦖 Built-in Status Bar Hub**: Toggle Caveman Mode, switch intensity, run audits, or install the native hooks plugin directly from the Status Bar.
 - **🛠️ 7 Specialized Skills Included**: Auto-installed into `~/.gemini/config/skills/` on activation and cleanly removed on deactivation.
-- **🔄 Multi-Window & CLI Sync**: Syncs status bar on focus and mirrors active mode to `.caveman-active` for terminal hooks.
 
 ---
 
@@ -62,6 +64,8 @@ Click `🦖 Caveman` in the Status Bar or press `Ctrl+Shift+P` (`Cmd+Shift+P` on
 - **`🦖 Caveman: Generate Commit Message`**: Gathers staged diff (fallback: unstaged diff → `git status --short`), wraps it in `/caveman-commit`, and copies to clipboard.
 - **`🦖 Caveman: Code Review`**: Gathers `git diff HEAD` for the active file (fallback: selection → full file → workspace diff), wraps it in `/caveman-review`, and copies to clipboard.
 - **`🦖 Caveman: Show Session Stats`**: Scans Antigravity/Gemini/Claude `.jsonl` session logs and displays tokens, turns, and estimated savings in the `🦖 Caveman Stats` Output Channel.
+- **`🩺 Caveman: Audit Token Overhead`**: Audits always-on rules, duplicate skills, and slow sync hooks across `~/.gemini/config/` and active workspace `.agents/`.
+- **`🛡️ Caveman: Install/Update Quota Guard Plugin`**: Installs the native Antigravity plugin (`plugin.json` + `hooks.json` + Node hooks) into `~/.gemini/config/plugins/antigravity-caveman/`.
 
 ---
 
@@ -82,7 +86,12 @@ This generates `antigravity-caveman-<version>.vsix` ready to install via `Instal
 
 ### Optional Requirements (`Compress Active File`)
 - **Python 3** in `PATH` (`python`, `python3`, or Windows `py -3`).
-- Either **`ANTHROPIC_API_KEY`** (with `anthropic` Python package) **or** the **`claude` CLI** authenticated locally.
+- **Offline mode works out of the box** (zero API key, zero external tokens). If `ANTHROPIC_API_KEY` or `claude` CLI is present, `--auto` uses LLM compression; pass `--local` to force offline compression.
+
+### Native Antigravity Plugin Environment Flags
+- `CAVEMAN_QUOTA_GUARD=0`: Disable `read_file` lockfile/bloat guard.
+- `CAVEMAN_MAX_UNRANGED_KB=350`: Custom KB threshold for unranged `read_file` calls.
+- `CAVEMAN_WATCHDOG=0`: Disable zero-token `/compact` context watchdog.
 
 ---
 

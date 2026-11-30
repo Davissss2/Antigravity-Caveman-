@@ -26,15 +26,28 @@ from .detect import detect_file_type, should_compress
 
 
 def print_usage():
-    print("Usage: caveman <filepath>")
+    print("Usage: caveman [--local|--llm|--auto] <filepath>")
 
 
 def main():
-    if len(sys.argv) != 2:
+    args = sys.argv[1:]
+    mode = "auto"
+    filtered = []
+    for arg in args:
+        if arg == "--local":
+            mode = "local"
+        elif arg == "--llm":
+            mode = "llm"
+        elif arg == "--auto":
+            mode = "auto"
+        else:
+            filtered.append(arg)
+
+    if len(filtered) != 1:
         print_usage()
         sys.exit(1)
 
-    filepath = Path(sys.argv[1])
+    filepath = Path(filtered[0])
 
     # Check file exists
     if not filepath.exists():
@@ -60,7 +73,7 @@ def main():
     print("Starting caveman compression...\n")
 
     try:
-        success = compress_file(filepath)
+        success = compress_file(filepath, mode=mode)
 
         if success:
             print("\nCompression completed successfully")

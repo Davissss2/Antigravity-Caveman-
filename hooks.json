@@ -1,0 +1,27 @@
+{
+  "caveman-quota-guard": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "read_file|view_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/quota-guard.js",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "caveman-context-watchdog": {
+    "enabled": true,
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/context-watchdog.js",
+        "timeout": 5
+      }
+    ]
+  }
+}

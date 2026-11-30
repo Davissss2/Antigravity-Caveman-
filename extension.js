@@ -16,12 +16,15 @@ const {
   parseIntensity,
   isCompressibleFile,
   parseSessionLog,
-  estimateSavings
+  estimateSavings,
+  auditAntigravityOverhead
 } = require('./lib/core');
 
 // ── Paths ──────────────────────────────────────────────────────────────────
 const GLOBAL_CONFIG_DIR = path.join(os.homedir(), '.gemini', 'config');
 const SKILLS_DIR        = path.join(GLOBAL_CONFIG_DIR, 'skills');
+const PLUGINS_DIR       = path.join(GLOBAL_CONFIG_DIR, 'plugins');
+const PLUGIN_DEST_DIR   = path.join(PLUGINS_DIR, 'antigravity-caveman');
 const AGENTS_MD         = path.join(GLOBAL_CONFIG_DIR, 'AGENTS.md');
 const GEMINI_MD         = path.join(os.homedir(), '.gemini', 'GEMINI.md');
 const GIT_MAX_BUFFER    = 10 * 1024 * 1024; // 10 MB
@@ -160,6 +163,8 @@ async function openMenu(bar, extensionPath) {
   items.push({ label: '📝 Generate Commit Message', action: 'cmd', command: 'caveman.generateCommit' });
   items.push({ label: '🔍 Code Review', action: 'cmd', command: 'caveman.codeReview' });
   items.push({ label: '📊 Show Session Stats', action: 'cmd', command: 'caveman.showStats' });
+  items.push({ label: '🩺 Audit Token Overhead', action: 'cmd', command: 'caveman.auditOverhead' });
+  items.push({ label: '🛡️ Install/Update Quota Guard Plugin', action: 'cmd', command: 'caveman.installPlugin' });
 
   const pick = await vscode.window.showQuickPick(items, {
     title: '🦖 Caveman Mode',
@@ -518,6 +523,67 @@ function showStatsCommand(context) {
   }
 }
 
+function installNativePluginCommand(extensionPath) {
+  try {
+    fs.mkdirSync(PLUGIN_DEST_DIR, { recursive: true });
+    const itemsToCopy = ['plugin.json', 'hooks.json', 'icon.png', 'hooks', 'lib'];
+    for (const item of itemsToCopy) {
+      const src = path.join(extensionPath, item);
+      const dest = path.join(PLUGIN_DEST_DIR, item);
+      if (fs.existsSync(src)) {
+        fs.cpSync(src, dest, { recursive: true, force: true });
+      }
+    }
+    vscode.window.showInformationMessage(
+      `🛡️ Antigravity Caveman Plugin installed (${PLUGIN_DEST_DIR}). Quota Guard & Context Watchdog active.`
+    );
+  } catch (err) {
+    vscode.window.showErrorMessage(`❌ Failed to install Antigravity plugin: ${err.message}`);
+  }
+}
+
+function auditOverheadCommand(context) {
+  const channel = getStatsChannel(context);
+  channel.clear();
+  channel.show(true);
+
+  const report = auditAntigravityOverhead({
+    configDir: GLOBAL_CONFIG_DIR,
+    agentsSkillsDir: path.join(os.homedir(), '.agents', 'skills'),
+    workspacePath: getWorkspacePath()
+  });
+
+  channel.appendLine('========================================');
+  channel.appendLine('🩺 Antigravity Caveman — Token Overhead Audit');
+  channel.appendLine('========================================');
+  channel.appendLine(`Total always-on rule overhead: ~${report.totalRuleTokens.toLocaleString()} tokens/turn`);
+  channel.appendLine(`Over 20 turns (cumulative):    ~${(report.totalRuleTokens * 20).toLocaleString()} input tokens`);
+  channel.appendLine('----------------------------------------');
+  channel.appendLine('Active always-on rule files:');
+  if (report.rules.length === 0) {
+    channel.appendLine('  (none)');
+  } else {
+    for (const r of report.rules) {
+      channel.appendLine(`  ~${String(r.estTokens).padStart(5)} tok  (${Math.round(r.bytes / 1024)} KB)  ${r.filePath}`);
+    }
+  }
+
+  channel.appendLine('----------------------------------------');
+  if (report.warnings.length === 0) {
+    channel.appendLine('OK: No duplicate skills, bloated rules, or slow sync Python hooks detected.');
+  } else {
+    channel.appendLine(`Findings (${report.warnings.length}):`);
+    for (const w of report.warnings) {
+      channel.appendLine(`  - ${w}`);
+    }
+  }
+
+  const pluginInstalled = fs.existsSync(path.join(PLUGIN_DEST_DIR, 'hooks.json'));
+  channel.appendLine('----------------------------------------');
+  channel.appendLine(`Quota Guard & Watchdog Plugin: ${pluginInstalled ? 'INSTALLED' : 'NOT INSTALLED (run "Caveman: Install/Update Quota Guard Plugin")'}`);
+  channel.appendLine('========================================');
+}
+
 // ── Activate extension ─────────────────────────────────────────────────────
 function activate(context) {
   const bar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
@@ -576,6 +642,14 @@ function activate(context) {
 
   context.subscriptions.push(
     vscode.commands.registerCommand('caveman.showStats', () => showStatsCommand(context))
+  );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('caveman.auditOverhead', () => auditOverheadCommand(context))
+  );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('caveman.installPlugin', () => installNativePluginCommand(context.extensionPath))
   );
 }
 

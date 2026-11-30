@@ -1,0 +1,23 @@
+{
+  "name": "antigravity-caveman",
+  "displayName": "Antigravity Caveman",
+  "version": "2.0.0",
+  "description": "Token compression, read_file quota guard, zero-token context watchdog, offline markdown compressor, and token overhead auditor for Antigravity.",
+  "logo": "icon.png",
+  "author": {
+    "name": "Davissss2",
+    "url": "https://github.com/Davissss2"
+  },
+  "homepage": "https://github.com/Davissss2/Antigravity-Caveman-#readme",
+  "repository": "https://github.com/Davissss2/Antigravity-Caveman-",
+  "license": "MIT",
+  "keywords": [
+    "caveman",
+    "tokens",
+    "quota",
+    "compression",
+    "antigravity",
+    "hooks",
+    "performance"
+  ]
+}

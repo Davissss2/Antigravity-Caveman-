@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.0.0
+
+- **Native Antigravity Plugin (`plugin.json` + `hooks.json`)**: Adds zero-dependency, <15 ms Node lifecycle hooks installable directly via `🛡️ Caveman: Install/Update Quota Guard Plugin`:
+  - **`PreToolUse` Quota Guard (`hooks/quota-guard.js`)**: Blocks unranged reads of lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, etc.), minified/map assets, and huge (>350 KB) files to prevent accidental 20k–80k input token spikes.
+  - **`PreInvocation` Context Watchdog (`hooks/context-watchdog.js`)**: Monitors session log growth and shows one-shot `user_markdown` `/compact` nudges with **0 model tokens** and zero prompt-cache invalidation.
+- **Token Overhead Auditor (`🩺 Caveman: Audit Token Overhead`)**: Scans `~/.gemini/config/` and `.agents/` to report fixed always-on rule tokens per turn, duplicate skills, and slow synchronous Python hooks.
+- **Offline Deterministic Compressor (`caveman-compress --local`)**: Compresses markdown prose locally with zero API key and zero external tokens while preserving frontmatter, code blocks, inline code, URLs, paths, and headings; auto-fallback when Claude CLI/API is unavailable.
+- **Slimmer `AGENTS.md` Rule Block**: Cut Caveman's own injected system-prompt block by ~55% (~120 tokens vs ~282 tokens) while keeping 100% rule fidelity.
+
 ## 1.7.0
 
 - **Core Architecture & Unit Tests**: Extracted pure rule/parsing logic into `lib/core.js` with zero-dependency unit test suite (`npm test`) and syntax linting (`npm run lint`).

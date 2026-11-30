@@ -2,7 +2,7 @@
   "name": "antigravity-caveman",
   "displayName": "🦖 Antigravity Caveman",
   "description": "Toggle caveman token compression for Antigravity AI — adds a status bar menu to activate/deactivate directly in the IDE",
-  "version": "1.7.0",
+  "version": "2.0.0",
   "publisher": "Davissss2",
   "license": "MIT",
   "homepage": "https://github.com/Davissss2/Antigravity-Caveman-#readme",
@@ -66,11 +66,19 @@
       {
         "command": "caveman.showStats",
         "title": "🦖 Caveman: Show Session Stats"
+      },
+      {
+        "command": "caveman.auditOverhead",
+        "title": "🩺 Caveman: Audit Token Overhead"
+      },
+      {
+        "command": "caveman.installPlugin",
+        "title": "🛡️ Caveman: Install/Update Quota Guard Plugin"
       }
     ]
   },
   "scripts": {
-    "lint": "node --check extension.js && node --check lib/core.js",
+    "lint": "node --check extension.js && node --check lib/core.js && node --check hooks/quota-guard.js && node --check hooks/context-watchdog.js",
     "test": "node --test test/*.test.js",
     "package": "npx --yes @vscode/vsce package"
   }
