@@ -1,4 +1,10 @@
 .vscode/**
+.github/**
 node_modules/**
 .git/**
+.gitignore
+test/**
+**/__pycache__/**
+**/*.pyc
+**/*.pyo
 *.vsix

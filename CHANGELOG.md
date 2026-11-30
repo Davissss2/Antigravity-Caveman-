@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.7.0
+
+- **Core Architecture & Unit Tests**: Extracted pure rule/parsing logic into `lib/core.js` with zero-dependency unit test suite (`npm test`) and syntax linting (`npm run lint`).
+- **Fixed `AGENTS.md` marker corruption edge case**: Safely handles missing `<!-- CAVEMAN_END -->` closing markers when updating or removing rules.
+- **Fixed `Compress Active File` reliability**: Added `child.on('error')` handling (prevents infinite progress hang if Python is missing), auto-detection of `python`/`py -3`/`python3`, auto-save for dirty buffers, fallback to bundled skill path, and guard against compressing `.original.md` backups.
+- **Safer Git execution**: Switched `generateCommit` and `codeReview` from shell `exec` to `execFile` with a 10 MB buffer (fixes special-character filenames and large diffs) and improved multi-root workspace resolution.
+- **Improved Session Stats**: Reuses a single `OutputChannel` (fixes channel leak), scans `~/.gemini/antigravity/brain` alongside Gemini/Claude project logs, and handles zero-token sessions cleanly.
+- **Enhanced Status Bar UX**: Syncs status bar state on window focus and adds quick-access Tools entries directly inside the Status Bar menu.
+- **GitHub & Packaging Polish**: Fixed broken `main` links in `README.md`, synced `nano` mode across docs and skills, optimized `icon.png` size, added `.github/` issue/PR templates, CI workflow, and automated `.vsix` GitHub Release workflow.
+
 ## 1.6.0
 
 - **Fixed mode-switching sync bug**: Changing caveman intensity (e.g. from `nano` to `ultra` or vice versa) or deactivating it via VS Code Status Bar Menu or web dashboard now correctly synchronizes the `.caveman-active` flag file, ensuring active terminal sessions immediately reflect the updated style rules instead of staying locked to the previous mode.
@@ -21,6 +31,11 @@
 - **ultra** mode now fully telegraphic: zero verbs/pronouns/articles, raw keywords only, X → Y causality, max 3-5 words per line.
 - Updated SKILL.md intensity table to reflect new definitions.
 - Packaged as `antigravity-caveman-1.3.0.vsix`.
+
+## 1.2.0
+
+- Added MIT License (Davissss2 + Julius Brussee) and aligned publisher metadata.
+- Added GitHub links, badges, and contributing guidelines to README.
 
 ## 1.1.0
 
