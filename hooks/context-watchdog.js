@@ -7,6 +7,7 @@ const crypto = require('crypto');
 const {
   evaluateWatchdog,
   loadPluginConfig,
+  normalizeColdCacheAction,
   readTailSessionMetrics,
   parseIntensity,
   buildFreshChatHandoff,
@@ -88,9 +89,15 @@ async function main() {
     // Ignore unreadable AGENTS.md
   }
 
-  const coldBrakeEnabled = process.env.CAVEMAN_COLD_BRAKE === '0'
-    ? false
-    : (cfg.coldBrakeEnabled !== false);
+  let coldCacheAction = normalizeColdCacheAction(
+    process.env.CAVEMAN_COLD_CACHE_ACTION || cfg.coldCacheAction,
+    cfg.coldBrakeEnabled
+  );
+  if (process.env.CAVEMAN_COLD_BRAKE === '0') {
+    coldCacheAction = 'off';
+  } else if (coldCacheAction === 'ask' && cfg.autoHandoffEnabled) {
+    coldCacheAction = 'auto-new-chat';
+  }
   const coldBrakeMinTokens = Number(process.env.CAVEMAN_COLD_BRAKE_MIN_TOKENS)
     || Number(cfg.coldBrakeMinTokens)
     || 120000;
@@ -107,7 +114,7 @@ async function main() {
     turnWarn: Number(cfg.watchdogTurnWarn) || 20,
     metrics: tailMetrics,
     activeIntensity,
-    coldBrakeEnabled,
+    coldCacheAction,
     coldBrakeMinTokens
   });
 
@@ -126,7 +133,7 @@ async function main() {
   if (result.terminate && result.errorMessage) {
     let msg = result.errorMessage;
     let createdId = null;
-    if (cfg.autoHandoffEnabled && payload.transcriptPath && fs.existsSync(payload.transcriptPath)) {
+    if (coldCacheAction === 'auto-new-chat' && payload.transcriptPath && fs.existsSync(payload.transcriptPath)) {
       try {
         const rawLog = fs.readFileSync(payload.transcriptPath, 'utf-8');
         const handoff = buildFreshChatHandoff(rawLog, {
@@ -141,7 +148,7 @@ async function main() {
       }
     }
 
-    // Signal the VS Code extension to display interactive 3-button choice (0 polling)
+    // Signal the VS Code extension to display interactive prompt or auto-copy handoff (0 polling)
     const signalPath = process.env.CAVEMAN_BRAKE_SIGNAL_PATH
       || path.join(__dirname, '..', 'cold-brake-signal.json');
     const idleMin = tailMetrics && tailMetrics.lastTimestampMs
@@ -150,6 +157,7 @@ async function main() {
     writeBrakeSignal(signalPath, {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       timestamp: Date.now(),
+      action: coldCacheAction,
       conversationId: payload.conversationId || '',
       transcriptPath: payload.transcriptPath || '',
       contextTokens: tailMetrics ? tailMetrics.lastContextTokens : 0,

@@ -274,12 +274,26 @@ test('isSessionCacheCold and analyzeSessionCacheDrops detect idle TTL and model 
     () => 200 * 1024,
     {
       nowMs: now,
+      coldCacheAction: 'warn-only',
       metrics: { fileSizeBytes: 200 * 1024, lastContextTokens: 100000, lastCacheHitRate: 0.90, lastTimestampMs: Date.parse('2026-12-01T08:04:00Z') }
     }
   );
   assert.ok(coldWatch.userMarkdown && coldWatch.userMarkdown.includes('Idle Cache Alert'));
   assert.equal(coldWatch.terminate, false);
   assert.equal(coldWatch.nextState.coldCacheWarned, true);
+
+  // Default (off) never interrupts or warns on cold idle
+  const defaultOff = evaluateWatchdog(
+    { transcriptPath: 't.jsonl', invocationNum: 10, lastUserInput: 'fix login bug' },
+    { lastTier: 1 },
+    () => 300 * 1024,
+    {
+      nowMs: now,
+      metrics: { fileSizeBytes: 300 * 1024, lastContextTokens: 180000, lastCacheHitRate: 0.92, lastTimestampMs: Date.parse('2026-12-01T08:03:00Z') }
+    }
+  );
+  assert.equal(defaultOff.terminate, false);
+  assert.equal(defaultOff.userMarkdown, null);
 
   // 1-shot Cold-Cache Brake fires on >=120k cold session, skips /compact, and allows resend
   const coldTs = Date.parse('2026-12-01T08:03:00Z');
@@ -319,12 +333,42 @@ test('isSessionCacheCold and analyzeSessionCacheDrops detect idle TTL and model 
     () => 300 * 1024,
     {
       nowMs: now,
-      coldBrakeEnabled: true,
+      coldCacheAction: 'ask',
       coldBrakeMinTokens: 120000,
       metrics: { fileSizeBytes: 300 * 1024, lastContextTokens: 180000, lastCacheHitRate: 0.92, lastTimestampMs: coldTs }
     }
   );
   assert.equal(compactPass.terminate, false);
+
+  // warn-only never blocks, shows silent reminder
+  const warnOnly = evaluateWatchdog(
+    { transcriptPath: 't.jsonl', invocationNum: 10, lastUserInput: 'continue' },
+    { lastTier: 1 },
+    () => 300 * 1024,
+    {
+      nowMs: now,
+      coldCacheAction: 'warn-only',
+      coldBrakeMinTokens: 120000,
+      metrics: { fileSizeBytes: 300 * 1024, lastContextTokens: 180000, lastCacheHitRate: 0.92, lastTimestampMs: coldTs }
+    }
+  );
+  assert.equal(warnOnly.terminate, false);
+  assert.ok(warnOnly.userMarkdown && warnOnly.userMarkdown.includes('Idle Cache Alert'));
+
+  // off disables both brake and idle alert completely
+  const offMode = evaluateWatchdog(
+    { transcriptPath: 't.jsonl', invocationNum: 10, lastUserInput: 'continue' },
+    { lastTier: 1 },
+    () => 300 * 1024,
+    {
+      nowMs: now,
+      coldCacheAction: 'off',
+      coldBrakeMinTokens: 120000,
+      metrics: { fileSizeBytes: 300 * 1024, lastContextTokens: 180000, lastCacheHitRate: 0.92, lastTimestampMs: coldTs }
+    }
+  );
+  assert.equal(offMode.terminate, false);
+  assert.equal(offMode.userMarkdown, null);
 });
 
 test('buildFreshChatHandoff extracts concise goals, assistant state, git status, and pending task', () => {
@@ -364,7 +408,7 @@ test('hooks/context-watchdog.js emits official PreInvocation terminate+errorMess
     const signalPath = path.join(tmp, 'cold-brake-signal.json');
     const res1 = cp.spawnSync(process.execPath, [hookPath], {
       input: JSON.stringify({ conversationId: convId, transcriptPath: logPath, invocationNum: 12, lastUserInput: 'continue feature' }),
-      env: { ...process.env, CAVEMAN_BRAKE_SIGNAL_PATH: signalPath },
+      env: { ...process.env, CAVEMAN_COLD_CACHE_ACTION: 'ask', CAVEMAN_BRAKE_SIGNAL_PATH: signalPath },
       encoding: 'utf-8'
     });
     assert.equal(res1.status, 0);
@@ -379,6 +423,7 @@ test('hooks/context-watchdog.js emits official PreInvocation terminate+errorMess
     // Second send passes through without terminating
     const res2 = cp.spawnSync(process.execPath, [hookPath], {
       input: JSON.stringify({ conversationId: convId, transcriptPath: logPath, invocationNum: 13, lastUserInput: 'continue feature' }),
+      env: { ...process.env, CAVEMAN_COLD_CACHE_ACTION: 'ask', CAVEMAN_BRAKE_SIGNAL_PATH: signalPath },
       encoding: 'utf-8'
     });
     assert.equal(res2.status, 0);

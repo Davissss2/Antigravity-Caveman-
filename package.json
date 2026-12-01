@@ -2,7 +2,7 @@
   "name": "antigravity-caveman",
   "displayName": "🦖 Antigravity Caveman",
   "description": "Toggle caveman token compression for Antigravity AI — adds a status bar menu to activate/deactivate directly in the IDE",
-  "version": "2.6.0",
+  "version": "2.7.0",
   "publisher": "Davissss2",
   "license": "MIT",
   "homepage": "https://github.com/Davissss2/Antigravity-Caveman-#readme",
@@ -70,6 +70,10 @@
       {
         "command": "caveman.copyHandoff",
         "title": "🔄 Caveman: Copy Fresh-Chat Handoff"
+      },
+      {
+        "command": "caveman.configureColdCache",
+        "title": "❄️ Caveman: Configure Cold-Cache Action"
       },
       {
         "command": "caveman.auditOverhead",
@@ -145,10 +149,16 @@
           "minimum": 5,
           "description": "Invocation count triggering first /compact recommendation."
         },
+        "antigravityCaveman.watchdog.coldCacheAction": {
+          "type": "string",
+          "enum": ["off", "ask", "auto-new-chat", "warn-only"],
+          "default": "off",
+          "description": "Action when resuming a cold (>=4m idle) heavy session: 'off' (disabled by default), 'ask' (1-shot brake + interactive buttons), 'auto-new-chat' (automatic fresh-chat handoff, no popup), or 'warn-only' (silent reminder, never blocks)."
+        },
         "antigravityCaveman.watchdog.coldBrakeEnabled": {
           "type": "boolean",
-          "default": true,
-          "description": "1-shot PreInvocation Cold-Cache Brake: stops a turn BEFORE calling the model (0 tokens burned) when resuming a cold (>=4m idle) heavy session. Resending immediately proceeds."
+          "default": false,
+          "description": "Legacy toggle (use watchdog.coldCacheAction instead)."
         },
         "antigravityCaveman.watchdog.coldBrakeMinTokens": {
           "type": "number",

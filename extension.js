@@ -154,7 +154,8 @@ function getExtensionConfig() {
     watchdogTier1KB: cfg.get('watchdog.tier1KB', 500),
     watchdogTier2KB: cfg.get('watchdog.tier2KB', 1000),
     watchdogTurnWarn: cfg.get('watchdog.turnWarn', 20),
-    coldBrakeEnabled: cfg.get('watchdog.coldBrakeEnabled', true),
+    coldCacheAction: cfg.get('watchdog.coldCacheAction', 'off'),
+    coldBrakeEnabled: cfg.get('watchdog.coldBrakeEnabled', false),
     coldBrakeMinTokens: cfg.get('watchdog.coldBrakeMinTokens', 120000),
     autoHandoffEnabled: cfg.get('watchdog.autoHandoffEnabled', false),
     showSessionSize: cfg.get('statusBar.showSessionSize', true)
@@ -174,6 +175,7 @@ function writePluginConfigFile() {
       watchdogTier1KB: extCfg.watchdogTier1KB,
       watchdogTier2KB: extCfg.watchdogTier2KB,
       watchdogTurnWarn: extCfg.watchdogTurnWarn,
+      coldCacheAction: extCfg.coldCacheAction,
       coldBrakeEnabled: extCfg.coldBrakeEnabled,
       coldBrakeMinTokens: extCfg.coldBrakeMinTokens,
       autoHandoffEnabled: extCfg.autoHandoffEnabled,
@@ -321,6 +323,7 @@ async function openMenu(bar, extensionPath) {
   items.push({ label: '🔍 Code Review', action: 'cmd', command: 'caveman.codeReview' });
   items.push({ label: '📊 Show Session Stats', action: 'cmd', command: 'caveman.showStats' });
   items.push({ label: '🔄 Copy Fresh-Chat Handoff', action: 'cmd', command: 'caveman.copyHandoff' });
+  items.push({ label: `❄️ Cold-Cache Action: ${getExtensionConfig().coldCacheAction}`, action: 'cmd', command: 'caveman.configureColdCache' });
   items.push({ label: '🩺 Audit Token Overhead', action: 'cmd', command: 'caveman.auditOverhead' });
   items.push({ label: '✂️ Trim Verbose Skill Descriptions', action: 'cmd', command: 'caveman.trimSkillDescriptions' });
   items.push({ label: '🛡️ Install/Update Quota Guard Plugin', action: 'cmd', command: 'caveman.installPlugin' });
@@ -936,6 +939,67 @@ async function trimSkillDescriptionsCommand() {
   }
 }
 
+async function runNewChatHandoffFromSignal(signal, ctxK) {
+  const logPath = (signal.transcriptPath && fs.existsSync(signal.transcriptPath))
+    ? signal.transcriptPath
+    : findLatestSessionLog();
+  const raw = logPath ? readFileSafe(logPath) : '';
+  const cwd = getWorkspacePath();
+  let gitBranch = '';
+  let gitStatus = '';
+  if (cwd) {
+    gitBranch = (await execGit(['branch', '--show-current'], cwd).catch(() => '')).trim();
+    gitStatus = (await execGit(['status', '--short'], cwd).catch(() => '')).trim();
+  }
+  const handoff = buildFreshChatHandoff(raw, {
+    workspaceName: cwd ? path.basename(cwd) : '',
+    gitBranch,
+    gitStatus,
+    pendingPrompt: signal.pendingPrompt || ''
+  });
+
+  const createdId = signal.autoCreatedId || await createHandoffConversation(handoff.text, {
+    lsAddress: signal.lsAddress,
+    csrfToken: signal.csrfToken,
+    projectId: signal.projectId
+  });
+  await vscode.env.clipboard.writeText(handoff.text);
+
+  if (createdId) {
+    vscode.window.showInformationMessage(
+      `🔄 Fresh chat (${String(createdId).slice(0, 8)}) ready with ~${handoff.estTokens} token handoff (also copied to clipboard).`
+    );
+  } else {
+    vscode.window.showInformationMessage(
+      `🔄 Handoff copied (~${handoff.estTokens} tokens vs ~${ctxK}k cold chat). Open a new chat and press Ctrl+V!`
+    );
+  }
+}
+
+async function configureColdCacheCommand() {
+  const current = getExtensionConfig().coldCacheAction || 'off';
+  const options = [
+    { key: 'off', label: '🚫 off — completely disabled (default)' },
+    { key: 'ask', label: '💬 ask — 1-shot brake + interactive buttons' },
+    { key: 'auto-new-chat', label: '⚡ auto-new-chat — automatic handoff to fresh chat (no popup)' },
+    { key: 'warn-only', label: '🔔 warn-only — silent 0-token reminder, never blocks' }
+  ].map((o) => ({
+    label: (o.key === current ? '$(check) ' : '       ') + o.label,
+    key: o.key
+  }));
+
+  const pick = await vscode.window.showQuickPick(options, {
+    title: '❄️ Cold-Cache Protection Mode',
+    placeHolder: `Current: ${current}`
+  });
+  if (!pick) return;
+
+  const cfg = vscode.workspace.getConfiguration('antigravityCaveman');
+  await cfg.update('watchdog.coldCacheAction', pick.key, vscode.ConfigurationTarget.Global);
+  writePluginConfigFile();
+  vscode.window.showInformationMessage(`❄️ Cold-Cache Action set to: ${pick.key}`);
+}
+
 async function handleColdBrakeSignal(signalPath) {
   let signal;
   try {
@@ -949,13 +1013,14 @@ async function handleColdBrakeSignal(signalPath) {
   if (signal.timestamp && (Date.now() - signal.timestamp) > 30000) return;
   lastHandledBrakeId = signal.id;
 
+  const action = signal.action || getExtensionConfig().coldCacheAction || 'off';
+  if (action === 'off' || action === 'warn-only') return;
+
   const ctxK = signal.contextTokens ? Math.round(signal.contextTokens / 1000) : 120;
   const idleMin = signal.idleMin || 4;
 
-  if (signal.autoCreatedId) {
-    vscode.window.showInformationMessage(
-      `❄️ Cold Cache (~${ctxK}k, idle ${idleMin}m) — 0 tokens burned. Fresh chat (${String(signal.autoCreatedId).slice(0, 8)}) created with handoff context in your sidebar.`
-    );
+  if (action === 'auto-new-chat') {
+    await runNewChatHandoffFromSignal(signal, ctxK);
     return;
   }
 
@@ -963,44 +1028,12 @@ async function handleColdBrakeSignal(signalPath) {
     `❄️ Cold Cache (~${ctxK}k ctx, idle ${idleMin}m) — 0 tokens burned. How do you want to continue?`,
     'New Chat + Context',
     'Compact Current Chat',
-    'Continue Here'
+    'Continue Here',
+    'Disable Brake'
   );
 
   if (choice === 'New Chat + Context') {
-    const logPath = (signal.transcriptPath && fs.existsSync(signal.transcriptPath))
-      ? signal.transcriptPath
-      : findLatestSessionLog();
-    const raw = logPath ? readFileSafe(logPath) : '';
-    const cwd = getWorkspacePath();
-    let gitBranch = '';
-    let gitStatus = '';
-    if (cwd) {
-      gitBranch = (await execGit(['branch', '--show-current'], cwd).catch(() => '')).trim();
-      gitStatus = (await execGit(['status', '--short'], cwd).catch(() => '')).trim();
-    }
-    const handoff = buildFreshChatHandoff(raw, {
-      workspaceName: cwd ? path.basename(cwd) : '',
-      gitBranch,
-      gitStatus,
-      pendingPrompt: signal.pendingPrompt || ''
-    });
-
-    const createdId = await createHandoffConversation(handoff.text, {
-      lsAddress: signal.lsAddress,
-      csrfToken: signal.csrfToken,
-      projectId: signal.projectId
-    });
-    await vscode.env.clipboard.writeText(handoff.text);
-
-    if (createdId) {
-      vscode.window.showInformationMessage(
-        `🔄 Fresh chat (${String(createdId).slice(0, 8)}) opened with ~${handoff.estTokens} token handoff (also copied to clipboard).`
-      );
-    } else {
-      vscode.window.showInformationMessage(
-        `🔄 Handoff copied (~${handoff.estTokens} tokens vs ~${ctxK}k cold chat). Open a new chat and press Ctrl+V!`
-      );
-    }
+    await runNewChatHandoffFromSignal(signal, ctxK);
   } else if (choice === 'Compact Current Chat') {
     await vscode.env.clipboard.writeText('/compact');
     vscode.window.showInformationMessage(
@@ -1013,6 +1046,11 @@ async function handleColdBrakeSignal(signalPath) {
     vscode.window.showInformationMessage(
       '🦖 Brake unlocked for this pause — resend your message to continue in the current chat.'
     );
+  } else if (choice === 'Disable Brake') {
+    const cfg = vscode.workspace.getConfiguration('antigravityCaveman');
+    await cfg.update('watchdog.coldCacheAction', 'off', vscode.ConfigurationTarget.Global);
+    writePluginConfigFile();
+    vscode.window.showInformationMessage('🚫 Cold-Cache Brake disabled. Re-enable anytime from Caveman menu.');
   }
 }
 
@@ -1198,6 +1236,10 @@ function activate(context) {
 
   context.subscriptions.push(
     vscode.commands.registerCommand('caveman.copyHandoff', copyHandoffCommand)
+  );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('caveman.configureColdCache', configureColdCacheCommand)
   );
 
   context.subscriptions.push(

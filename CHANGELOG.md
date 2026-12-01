@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.7.0
+
+- **Unified Cold-Cache Mode Control (`antigravityCaveman.watchdog.coldCacheAction`, default `off`)**: Off by default so it never interrupts unless enabled. Switch anytime between `off` (disabled), `ask` (1-shot brake + interactive buttons), `auto-new-chat` (automatic fresh-chat handoff with zero prompts), or `warn-only` (silent reminder, never blocks).
+- **One-Click Disable & Menu Switcher**: Added `Disable Brake` button directly inside the Cold-Cache popup and `❄️ Cold-Cache Action: <mode>` right inside the Status Bar menu (`caveman.configureColdCache`).
+
 ## 2.6.0
 
 - **Interactive 3-Button Cold-Cache Prompt (`extension.js` + `hooks/context-watchdog.js`)**: When the 1-shot Cold-Cache Brake fires (0 tokens burned), the extension listens via zero-polling `fs.watch` on `cold-brake-signal.json` and pops up a 3-button IDE notification:
