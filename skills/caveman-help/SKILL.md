@@ -1,9 +1,8 @@
 ---
 name: caveman-help
 description: >
-  Quick-reference card for all caveman modes, skills, and commands.
-  One-shot display, not a persistent mode. Trigger: /caveman-help,
-  "caveman help", "what caveman commands", "how do I use caveman".
+  One-shot quick-reference card for Caveman modes, skills, and Antigravity commands.
+  Triggers: /caveman-help, "caveman help", "caveman commands".
 ---
 
 # Caveman Help
@@ -16,6 +15,7 @@ Display this reference card when invoked. One-shot — do NOT change mode, write
 |------|---------|-------------|
 | **Lite** | `/caveman lite` | Drop filler. Keep sentence structure. |
 | **Full** | `/caveman` | Drop articles, filler, pleasantries, hedging. Fragments OK. Default. |
+| **Compact** | `/caveman compact` | Shorter than full, readable 1-line bullets. No intros/recaps or math symbols. |
 | **Ultra** | `/caveman ultra` | Extreme compression. Bare fragments. Tables over prose. |
 | **Nano** | `/caveman nano` | Maximum compression. Logic/math symbols (`∴`, `∵`, `⇒`, `∅`), zero prose. |
 | **Wenyan-Lite** | `/caveman wenyan-lite` | Classical Chinese style, light compression. |
@@ -43,23 +43,11 @@ Say "stop caveman" or "normal mode". Resume anytime with `/caveman`.
 
 Keep user's language by default. User write Portuguese → reply Portuguese caveman. Compress the style, not the language. Technical terms, code, commands, commit types, and exact error strings stay verbatim unless user ask for translation.
 
-## Configure Default Mode
+## Configure in Antigravity IDE
 
-Default mode = `full`. Change it:
-
-**Environment variable** (highest priority):
-```bash
-export CAVEMAN_DEFAULT_MODE=ultra
-```
-
-**Config file** (`~/.config/caveman/config.json`):
-```json
-{ "defaultMode": "lite" }
-```
-
-Set `"off"` to disable auto-activation on session start. User can still activate manually with `/caveman`.
-
-Resolution: env var > config file > `full`.
+- Click Status Bar `Caveman: <mode>` -> change intensity, audit overhead, show stats, or install/update Quota Guard plugin.
+- VS Code / Antigravity Settings (`antigravityCaveman.*`): `defaultIntensity`, `compress.mode` (`auto|local|llm`), `quotaGuard.*`, `watchdog.*`, `statusBar.showSessionSize`.
+- Settings auto-sync to `~/.gemini/config/plugins/antigravity-caveman/config.json`.
 
 ## More
 

@@ -2,7 +2,7 @@
   "name": "antigravity-caveman",
   "displayName": "🦖 Antigravity Caveman",
   "description": "Toggle caveman token compression for Antigravity AI — adds a status bar menu to activate/deactivate directly in the IDE",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "publisher": "Davissss2",
   "license": "MIT",
   "homepage": "https://github.com/Davissss2/Antigravity-Caveman-#readme",
@@ -81,7 +81,7 @@
       "properties": {
         "antigravityCaveman.defaultIntensity": {
           "type": "string",
-          "enum": ["lite", "full", "ultra", "nano", "wenyan-lite", "wenyan-full", "wenyan-ultra"],
+          "enum": ["lite", "full", "compact", "ultra", "nano", "wenyan-lite", "wenyan-full", "wenyan-ultra"],
           "default": "full",
           "description": "Default Caveman compression intensity."
         },
@@ -101,6 +101,12 @@
           "default": 350,
           "minimum": 50,
           "description": "Maximum file size (KB) allowed for unranged read_file calls before Quota Guard blocks."
+        },
+        "antigravityCaveman.quotaGuard.maxDataDumpKB": {
+          "type": "number",
+          "default": 100,
+          "minimum": 20,
+          "description": "Maximum file size (KB) allowed for unranged data/log dumps (.log, .sql, .csv, .json, .jsonl, .xml, .svg, .har) before Quota Guard blocks."
         },
         "antigravityCaveman.quotaGuard.imageGuardSessionKB": {
           "type": "number",

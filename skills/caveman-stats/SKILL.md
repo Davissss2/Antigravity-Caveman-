@@ -1,16 +1,16 @@
 ---
 name: caveman-stats
 description: >
-  Show real token usage and estimated savings for the current session.
-  Reads directly from the Claude Code session log — no AI estimation.
-  Triggers on /caveman-stats. Output is injected by the mode-tracker hook;
-  the model itself does not compute the numbers.
+  Show real Antigravity session token usage, Prompt Cache hit rate, and estimated Caveman savings
+  from ~/.gemini/antigravity/brain logs. Triggers: /caveman-stats, "token stats".
 ---
 
-This skill is delivered by hooks in CLI environments. If you are running in Antigravity IDE (where CLI hooks do not intercept the output):
-Calculate and output an estimated token usage savings report in caveman style.
-Show:
-- Estimated savings: 75% of output tokens.
-- Speedup: ~3x faster.
-- Message: "CLI logs offline. Estimated saving active."
-- Formatting: Terse report.
+Read latest `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl` (or current session transcript) with a single quick Node command and parse `type === "PLANNER_RESPONSE"` entries:
+- `input_tokens` = uncached input tokens
+- `cache_read_tokens` = cached input tokens
+- `output_tokens` = model output tokens
+- `Cache Hit %` = `cache_read_tokens / (input_tokens + cache_read_tokens)`
+- `Current Context` = last `PLANNER_RESPONSE` `(input_tokens + cache_read_tokens)`
+- `Estimated Output Saved` = `round(output_tokens / (1 - ratio) - output_tokens)` using active mode ratio (`lite` 35%, `full` 65%, `compact` 73%, `ultra` 80%, `nano` 90%)
+
+Output terse report in caveman style with exact numbers (no guessing). If Cache Hit % < 70% or Current Context > 150k, append 1-line `/compact` or cache-hygiene hint.

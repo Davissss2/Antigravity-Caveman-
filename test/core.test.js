@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const cp = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -10,12 +11,14 @@ const {
   CAVEMAN_START,
   CAVEMAN_END,
   INTENSITIES,
+  SAVINGS_RATIOS,
   buildCavemanBlock,
   upsertCavemanBlock,
   removeCavemanBlock,
   parseIntensity,
   isCompressibleFile,
   parseSessionLog,
+  readTailSessionMetrics,
   estimateSavings,
   checkReadFileQuota,
   evaluateWatchdog,
@@ -78,18 +81,65 @@ test('isCompressibleFile accepts natural language docs and rejects code/backups'
   assert.equal(isCompressibleFile('config.json'), false);
 });
 
-test('parseSessionLog handles Claude and Antigravity JSONL entries and malformed lines', () => {
-  const raw = [
+test('parseSessionLog handles Antigravity top-level PLANNER_RESPONSE and Claude JSONL', () => {
+  const agyRaw = [
     'not-valid-json',
-    JSON.stringify({ type: 'assistant', message: { model: 'claude-sonnet-4-5', usage: { output_tokens: 200, cache_read_input_tokens: 1000 } } }),
+    JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'hi' }),
+    JSON.stringify({ type: 'PLANNER_RESPONSE', source: 'MODEL', model: 'gemini-4-neon-high', input_tokens: 10000, cache_read_tokens: 90000, output_tokens: 500 }),
+    JSON.stringify({ type: 'GENERIC', source: 'MODEL', content: 'tool result echo' }),
+    JSON.stringify({ type: 'PLANNER_RESPONSE', source: 'MODEL', model: 'gemini-4-neon-high', input_tokens: 5000, cache_read_tokens: 115000, output_tokens: 700 })
+  ].join('\n');
+
+  const agyStats = parseSessionLog(agyRaw);
+  assert.equal(agyStats.turns, 2);
+  assert.equal(agyStats.inputTokens, 15000);
+  assert.equal(agyStats.cacheReadTokens, 205000);
+  assert.equal(agyStats.totalInputTokens, 220000);
+  assert.equal(agyStats.outputTokens, 1200);
+  assert.equal(agyStats.lastContextTokens, 120000);
+  assert.ok(agyStats.cacheHitRate > 0.93);
+  assert.equal(agyStats.model, 'gemini-4-neon-high');
+
+  const claudeRaw = [
+    JSON.stringify({ type: 'assistant', message: { model: 'claude-sonnet-4-5', usage: { input_tokens: 300, output_tokens: 200, cache_read_input_tokens: 1000 } } }),
     JSON.stringify({ role: 'assistant', model: 'gemini-2.5-pro', usage: { outputTokens: 150, cacheReadInputTokens: 500 } })
   ].join('\n');
 
-  const stats = parseSessionLog(raw);
+  const stats = parseSessionLog(claudeRaw);
   assert.equal(stats.turns, 2);
   assert.equal(stats.outputTokens, 350);
   assert.equal(stats.cacheReadTokens, 1500);
   assert.equal(stats.model, 'gemini-2.5-pro');
+});
+
+test('compact intensity sits between full and ultra', () => {
+  assert.ok(INTENSITIES.compact);
+  assert.ok(SAVINGS_RATIOS.compact > SAVINGS_RATIOS.full);
+  assert.ok(SAVINGS_RATIOS.compact < SAVINGS_RATIOS.ultra);
+  const block = buildCavemanBlock('compact');
+  assert.equal(parseIntensity(block), 'compact');
+  assert.ok(block.includes('Subagents:'));
+});
+
+test('readTailSessionMetrics extracts latest context tokens and cache hit from JSONL tail', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'caveman-tail-'));
+  try {
+    const logPath = path.join(tmp, 'transcript.jsonl');
+    const lines = [
+      JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 20000, cache_read_tokens: 0, output_tokens: 400 }),
+      JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 4000, cache_read_tokens: 46000, output_tokens: 300 }),
+      JSON.stringify({ type: 'GENERIC', source: 'MODEL', content: 'done' })
+    ];
+    fs.writeFileSync(logPath, lines.join('\n') + '\n', 'utf-8');
+
+    const tail = readTailSessionMetrics(logPath);
+    assert.equal(tail.lastContextTokens, 50000);
+    assert.equal(tail.lastInputTokens, 4000);
+    assert.equal(tail.lastCacheReadTokens, 46000);
+    assert.ok(Math.abs(tail.lastCacheHitRate - 0.92) < 0.001);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test('estimateSavings computes expected ratio and handles zero tokens', () => {
@@ -127,6 +177,40 @@ test('checkReadFileQuota blocks direct image reads only in heavy sessions to pro
   );
   assert.equal(heavySession.decision, 'deny');
   assert.ok(heavySession.reason.includes('Prompt Cache'));
+
+  // Exact context tokens trigger image guard even if fileSizeBytes not supplied
+  const heavyByTokens = checkReadFileQuota(
+    { Path: '/repo/ui.webp' },
+    () => 30 * 1024,
+    { contextTokens: 130000, imageGuardSessionBytes: 500 * 1024 }
+  );
+  assert.equal(heavyByTokens.decision, 'deny');
+
+  // Data/log dump guard blocks >100KB unranged dumps, allows small json and ranged reads
+  assert.equal(checkReadFileQuota({ Path: '/repo/dump.sql' }, () => 150 * 1024).decision, 'deny');
+  assert.equal(checkReadFileQuota({ Path: '/repo/dump.sql', StartLine: 1, EndLine: 100 }, () => 150 * 1024).decision, 'allow');
+  assert.equal(checkReadFileQuota({ Path: '/repo/package.json' }, () => 5 * 1024).decision, 'allow');
+  assert.equal(checkReadFileQuota({ Path: '/repo/app.js' }, () => 150 * 1024).decision, 'allow');
+});
+
+test('hooks/quota-guard.js outputs explicit decision:allow for permitted reads and deny for blocked files', () => {
+  const hookPath = path.join(__dirname, '..', 'hooks', 'quota-guard.js');
+
+  const allowRes = cp.spawnSync(process.execPath, [hookPath], {
+    input: JSON.stringify({ toolCall: { args: { Path: path.join(__dirname, '..', 'package.json') } } }),
+    encoding: 'utf-8'
+  });
+  assert.equal(allowRes.status, 0);
+  assert.deepEqual(JSON.parse(allowRes.stdout), { decision: 'allow' });
+
+  const denyRes = cp.spawnSync(process.execPath, [hookPath], {
+    input: JSON.stringify({ toolCall: { args: { Path: '/repo/package-lock.json' } } }),
+    encoding: 'utf-8'
+  });
+  assert.equal(denyRes.status, 0);
+  const denyPayload = JSON.parse(denyRes.stdout);
+  assert.equal(denyPayload.decision, 'deny');
+  assert.ok(denyPayload.reason.includes('Lockfile'));
 });
 
 test('loadPluginConfig merges valid config.json and falls back cleanly on missing/invalid file', () => {
@@ -146,12 +230,13 @@ test('loadPluginConfig merges valid config.json and falls back cleanly on missin
   }
 });
 
-test('formatSessionBadge formats compact token estimate only above threshold', () => {
+test('formatSessionBadge prefers exact context tokens and falls back to file size', () => {
   assert.equal(formatSessionBadge(10 * 1024), '');
   assert.equal(formatSessionBadge(450 * 1024), ' · ~100k');
+  assert.equal(formatSessionBadge(10 * 1024, 48200), ' · ~48k');
 });
 
-test('evaluateWatchdog warns once per tier and stays silent below thresholds', () => {
+test('evaluateWatchdog warns once per tier, uses real context tokens, and detects cache drops', () => {
   const low = evaluateWatchdog({ transcriptPath: 't.jsonl', invocationNum: 5 }, { lastTier: 0 }, () => 100 * 1024);
   assert.equal(low.userMarkdown, null);
   assert.equal(low.nextState.lastTier, 0);
@@ -166,6 +251,24 @@ test('evaluateWatchdog warns once per tier and stays silent below thresholds', (
   const tier2 = evaluateWatchdog({ transcriptPath: 't.jsonl', invocationNum: 18 }, tier1.nextState, () => 1200 * 1024);
   assert.ok(tier2.userMarkdown && tier2.userMarkdown.includes('High'));
   assert.equal(tier2.nextState.lastTier, 2);
+
+  // Cache drop warning fires once when hit rate < 35% on >=20k context after turn 3
+  const cacheDrop = evaluateWatchdog(
+    { transcriptPath: 't.jsonl', invocationNum: 4 },
+    { lastTier: 0, cacheDropWarned: false },
+    () => 80 * 1024,
+    { metrics: { fileSizeBytes: 80 * 1024, lastContextTokens: 45000, lastCacheHitRate: 0.15 } }
+  );
+  assert.ok(cacheDrop.userMarkdown && cacheDrop.userMarkdown.includes('Cache Watchdog'));
+  assert.equal(cacheDrop.nextState.cacheDropWarned, true);
+
+  const cacheDropRepeat = evaluateWatchdog(
+    { transcriptPath: 't.jsonl', invocationNum: 5 },
+    cacheDrop.nextState,
+    () => 90 * 1024,
+    { metrics: { fileSizeBytes: 90 * 1024, lastContextTokens: 48000, lastCacheHitRate: 0.10 } }
+  );
+  assert.equal(cacheDropRepeat.userMarkdown, null);
 });
 
 test('auditAntigravityOverhead detects heavy rules, duplicate skills, and slow Python hooks', () => {
@@ -175,23 +278,30 @@ test('auditAntigravityOverhead detects heavy rules, duplicate skills, and slow P
     fs.writeFileSync(path.join(tmp, 'rules', 'bloated.md'), 'x'.repeat(12000));
 
     fs.mkdirSync(path.join(tmp, 'skills', 'dup-skill'), { recursive: true });
-    fs.writeFileSync(path.join(tmp, 'skills', 'dup-skill', 'SKILL.md'), '# Skill');
+    fs.writeFileSync(path.join(tmp, 'skills', 'dup-skill', 'SKILL.md'), '---\nname: dup-skill\ndescription: ' + 'word '.repeat(120) + '\n---\n# Skill');
 
     const pluginDir = path.join(tmp, 'plugins', 'slow-plugin');
     fs.mkdirSync(path.join(pluginDir, 'skills', 'dup-skill'), { recursive: true });
-    fs.writeFileSync(path.join(pluginDir, 'skills', 'dup-skill', 'SKILL.md'), '# Skill');
+    fs.writeFileSync(path.join(pluginDir, 'skills', 'dup-skill', 'SKILL.md'), '---\nname: dup-skill\ndescription: short\n---\n# Skill');
     fs.writeFileSync(path.join(pluginDir, 'hooks.json'), JSON.stringify({
       slow: {
         PreInvocation: [{ type: 'command', command: 'py -3 hook.py' }]
       }
     }));
 
-    const report = auditAntigravityOverhead({ configDir: tmp });
+    const mcpPath = path.join(tmp, 'mcp_config.json');
+    fs.writeFileSync(mcpPath, JSON.stringify({
+      mcpServers: { a: {}, b: {}, c: {}, d: {}, e: {}, f: {} }
+    }));
+
+    const report = auditAntigravityOverhead({ configDir: tmp, mcpConfigPaths: [mcpPath] });
     assert.ok(report.totalRuleTokens >= 3000);
+    assert.ok(report.totalSkillTokens > 120);
+    assert.equal(report.mcpServers.length, 6);
     assert.equal(report.duplicateSkills.length, 1);
     assert.equal(report.duplicateSkills[0].name, 'dup-skill');
     assert.equal(report.slowHooks.length, 1);
-    assert.ok(report.warnings.length >= 3);
+    assert.ok(report.warnings.length >= 5);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

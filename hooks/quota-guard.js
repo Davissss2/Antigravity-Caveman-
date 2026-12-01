@@ -2,7 +2,9 @@
 
 const fs = require('fs');
 const path = require('path');
-const { checkReadFileQuota, loadPluginConfig } = require('../lib/core');
+const { checkReadFileQuota, loadPluginConfig, readTailSessionMetrics } = require('../lib/core');
+
+const ALLOW_RESPONSE = '{"decision":"allow"}';
 
 function readStdin() {
   return new Promise((resolve) => {
@@ -25,13 +27,13 @@ function safeStatSize(filePath) {
 async function main() {
   const cfg = loadPluginConfig(path.join(__dirname, '..', 'config.json'));
   if (process.env.CAVEMAN_QUOTA_GUARD === '0' || !cfg.quotaGuardEnabled) {
-    process.stdout.write('{}');
+    process.stdout.write(ALLOW_RESPONSE);
     return;
   }
 
   const raw = await readStdin();
   if (!raw.trim()) {
-    process.stdout.write('{}');
+    process.stdout.write(ALLOW_RESPONSE);
     return;
   }
 
@@ -39,19 +41,25 @@ async function main() {
   try {
     payload = JSON.parse(raw);
   } catch (_) {
-    process.stdout.write('{}');
+    process.stdout.write(ALLOW_RESPONSE);
     return;
   }
 
   const args = (payload.toolCall && payload.toolCall.args) || {};
   const maxKb = Number(process.env.CAVEMAN_MAX_UNRANGED_KB) || Number(cfg.maxUnrangedKB) || 350;
+  const maxDataDumpKb = Number(process.env.CAVEMAN_MAX_DATADUMP_KB) || Number(cfg.maxDataDumpKB) || 100;
   const imageGuardKb = Number(process.env.CAVEMAN_IMAGE_GUARD_KB) || Number(cfg.imageGuardSessionKB) || 500;
-  const transcriptSizeBytes = payload.transcriptPath ? safeStatSize(payload.transcriptPath) : null;
+  const tailMetrics = payload.transcriptPath ? readTailSessionMetrics(payload.transcriptPath) : null;
+  const transcriptSizeBytes = tailMetrics
+    ? tailMetrics.fileSizeBytes
+    : (payload.transcriptPath ? safeStatSize(payload.transcriptPath) : null);
 
   const verdict = checkReadFileQuota(args, safeStatSize, {
     maxUnrangedBytes: maxKb * 1024,
+    maxDataDumpBytes: maxDataDumpKb * 1024,
     imageGuardSessionBytes: imageGuardKb * 1024,
-    transcriptSizeBytes
+    transcriptSizeBytes,
+    contextTokens: tailMetrics ? tailMetrics.lastContextTokens : null
   });
 
   if (verdict.decision === 'deny') {
@@ -62,9 +70,9 @@ async function main() {
     return;
   }
 
-  process.stdout.write('{}');
+  process.stdout.write(ALLOW_RESPONSE);
 }
 
 main().catch(() => {
-  process.stdout.write('{}');
+  process.stdout.write(ALLOW_RESPONSE);
 });

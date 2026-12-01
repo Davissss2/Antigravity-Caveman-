@@ -1,10 +1,8 @@
 ---
 name: caveman-compress
 description: >
-  Compress natural language memory files (CLAUDE.md, todos, preferences) into caveman format
-  to save input tokens. Preserves all technical substance, code, URLs, and structure.
-  Compressed version overwrites the original file. Human-readable backup saved as FILE.original.md.
-  Trigger: /caveman-compress FILEPATH or "compress memory file"
+  Compress markdown/text docs to caveman prose (--local offline 0-token or --llm) with safe backup.
+  Triggers: /caveman-compress, "compress memory file", "compress markdown".
 ---
 
 # Caveman Compress
@@ -21,17 +19,19 @@ Compress natural language files (CLAUDE.md, todos, preferences) into caveman-spe
 
 1. The compression scripts live in `scripts/` (adjacent to this SKILL.md). If the path is not immediately available, search for `scripts/__main__.py` next to this SKILL.md.
 
-2. From the directory containing this SKILL.md, run:
+2. From the directory containing this SKILL.md, run (prefer `--local` for 0-token offline compression, or `--auto`):
 
-python3 -m scripts <absolute_filepath>
+```bash
+python -m scripts --local <absolute_filepath>
+```
+
+(Or use IDE command `Caveman: Compress Active File` from the Status Bar menu.)
 
 3. The CLI will:
-- detect file type (no tokens)
-- call Claude to compress
-- validate output (no tokens)
-- if errors: cherry-pick fix with Claude (targeted fixes only, no recompression)
-- retry up to 2 times
-- if still failing after 2 retries: report error to user, leave original file untouched
+- detect file type (0 tokens)
+- compress deterministically with `--local` (0 tokens, no API key) or via Claude with `--llm` / `--auto`
+- validate preservation of code blocks, inline code, URLs, paths, headings
+- save original backup out-of-tree before overwriting target file
 
 4. Return result to user
 

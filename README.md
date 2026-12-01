@@ -14,11 +14,12 @@ Antigravity Caveman is a lightweight, zero-dependency extension that optimizes c
 
 ## ⚡ Key Features
 
-- **🚀 Token Reduction**: Cut ~65–90% of output tokens depending on intensity level (`full`, `ultra`, `nano`) for faster responses.
-- **🛡️ Native Antigravity Quota Guard (`PreToolUse`)**: Ultra-fast (<15 ms Node) hook blocks accidental full reads of lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`), minified bundles (`*.min.js`, `*.map`), >350 KB unranged files, and direct `.png/.jpg/.webp` image reads in heavy sessions (protecting Prompt Cache against 3–7x TTFT/quota spikes).
-- **⏱️ Zero-Token Context Watchdog (`PreInvocation`)**: Monitors transcript growth and alerts the user via `user_markdown` when `/compact` is recommended — injecting **0 tokens** to the model and never breaking Prompt Cache.
+- **🚀 Token Reduction**: Cut ~65–90% of output tokens depending on intensity level (`full`, `compact`, `ultra`, `nano`) for faster responses.
+- **🛡️ Native Antigravity Quota Guard (`PreToolUse`)**: Ultra-fast (<15 ms Node) hook blocks accidental full reads of lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`), minified bundles (`*.min.js`, `*.map`), large data/log dumps (`>100 KB` `.log/.sql/.csv/.json/.svg`), `>350 KB` unranged files, and direct `.png/.jpg/.webp` image reads in heavy sessions (protecting Prompt Cache against 3–7x TTFT/quota spikes).
+- **⏱️ Zero-Token Context & Cache Watchdog (`PreInvocation`)**: Reads exact context tokens from transcript tail (<2 ms) and alerts via `user_markdown` on `/compact` thresholds or Prompt Cache drops — injecting **0 tokens** to the model.
+- **📊 Real Antigravity Session Stats**: Reads native Antigravity `PLANNER_RESPONSE` token telemetry (`input_tokens`, `cache_read_tokens`, `output_tokens`), showing real Cache Hit %, live context size, and estimated output tokens saved.
 - **🎛️ Visual IDE Settings + Auto-Sync Plugin**: Configure all guard/watchdog thresholds and offline compression mode from VS Code Settings UI (`antigravityCaveman.*`), auto-synced to the native plugin on every upgrade.
-- **🩺 Token Overhead Auditor**: Scans `~/.gemini/config/` and workspace `.agents/` to expose bloated always-on rules, duplicate skills, and slow synchronous Python hooks.
+- **🩺 Token Overhead Auditor**: Scans `~/.gemini/config/`, `.agents/`, `mcp_config.json`, and recent session logs to expose bloated always-on rules, skill frontmatter overhead, MCP count, duplicate skills, cache drops, and slow synchronous Python hooks.
 - **📂 One-Click Offline File Compression**: Compress markdown/text docs (`CLAUDE.md`, notes) via local deterministic mode (`--local`, **0 API key / 0 tokens**) or Claude LLM (`--llm`) with automatic verified out-of-tree backups.
 - **🌐 Universal Language Support**: Compresses style, not language — Spanish, English, Portuguese, French, etc. stay intact.
 - **🦖 Built-in Status Bar Hub**: Toggle Caveman Mode, switch intensity, run audits, or install the native hooks plugin directly from the Status Bar.
@@ -32,6 +33,7 @@ Antigravity Caveman is a lightweight, zero-dependency extension that optimizes c
 | :--- | :---: | :--- | :--- |
 | **lite** | ⬜ | Drop filler/hedging. Keep full sentences. | *"Wrap in `useMemo` to prevent re-renders caused by new object references."* |
 | **full** | 🟦 | Classic caveman (default). Drop articles, pronouns, filler. Fragments OK. | *"New object ref each render. Inline object prop = re-render. Use `useMemo`."* |
+| **compact** | 🟪 | Tighter than `full`, still readable. One-line bullets, zero intros/recaps, no cryptic symbols. | *"Inline object prop creates new ref -> re-render. Fix: wrap in `useMemo`."* |
 | **ultra** | 🟥 | Telegraphic shorthand. Keywords, arrows (`→`), max 10–15 prose words. | *"Inline obj prop → new ref → re-render. `useMemo`."* |
 | **nano** | 🔥 | Maximum compression. Logic/math symbols (`∴`, `∵`, `⇒`, `∅`), zero prose. | *"obj ref ⇒ re-render. `useMemo`."* |
 | **wenyan-lite** | 🟨 | Classical Chinese grammar, light compression. | *"組件頻重繪，以每繪新生對象參照故。以 useMemo 包之。"* |
@@ -44,7 +46,7 @@ Antigravity Caveman is a lightweight, zero-dependency extension that optimizes c
 
 When Caveman Mode is active, Antigravity automatically loads these 7 skills:
 
-1. **`/caveman [lite|full|ultra|nano|wenyan]`**: Switch the current conversation's compression level.
+1. **`/caveman [lite|full|compact|ultra|nano|wenyan]`**: Switch the current conversation's compression level.
 2. **`/caveman-commit`**: Analyzes staged/unstaged changes and generates a Conventional Commit message (≤50 chars) focusing on *why*.
 3. **`/caveman-review`**: Audits a diff or file and outputs terse one-line findings: `L123: 🔴 bug: user can be null. Add guard.`
 4. **`/caveman-compress <file>`**: Compresses markdown/text reference files into caveman prose while preserving code blocks, URLs, and frontmatter.

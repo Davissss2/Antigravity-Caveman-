@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.2.0
+
+- **Critical Fix — `PreToolUse` Quota Guard Allow Contract (`hooks/quota-guard.js`)**: Antigravity requires `{"decision":"allow"}` for permitted tool calls; returning `{}` caused silent denials on normal `read_file` calls. Fixed across all non-deny/fallback paths.
+- **Fixed Antigravity Session Stats (`lib/core.js`, `extension.js`, `skills/caveman-stats`)**: `parseSessionLog()` now reads native Antigravity top-level `PLANNER_RESPONSE` fields (`input_tokens`, `cache_read_tokens`, `output_tokens`), excludes `GENERIC` tool echoes from turn counts, computes **Prompt Cache Hit %** and **Current Context Window**, and eliminates `0` / `N/A` reports.
+- **New `compact` Intensity Mode**: Added readable intermediate mode between `full` and `ultra` (~73% estimated output savings) — shorter one-line bullets with zero intros/recaps and no cryptic math symbols.
+- **Real-Token Tail Reader (`readTailSessionMetrics`)**: Status Bar badge, Image Cache-Killer Guard, and Context Watchdog now read exact live context tokens from the last 64 KB of `transcript.jsonl` (<2 ms) instead of guessing by file size, and Watchdog alerts once on Prompt Cache drops (<35% hit rate).
+- **Data/Log Dump Quota Guard**: Blocks unranged reads of large data dumps (`.log`, `.sql`, `.csv`, `.json`, `.jsonl`, `.xml`, `.svg`, `.har` > `100 KB` default, configurable via `antigravityCaveman.quotaGuard.maxDataDumpKB`) without affecting normal code files.
+- **Lower Fixed Token Overhead**: Slimmed YAML `description` frontmatter across all 7 bundled skills (~40-50% smaller per-turn progressive disclosure footprint), added compact subagent return rule to `AGENTS.md`, and modernized `cavecrew`, `caveman-stats`, `caveman-compress`, and `caveman-help` for native Antigravity.
+- **Expanded Overhead Auditor & Faster Log Lookup**: `Audit Token Overhead` now reports per-turn skill frontmatter tokens, enabled MCP server count, and recent session Cache Hit health; `findLatestSessionLog()` uses fast O(N) Antigravity `brain/` scanning preferring compact `transcript.jsonl`.
+
 ## 2.1.0
 
 - **Image Cache-Killer Guard**: `hooks/quota-guard.js` now detects direct reads of `.png/.jpg/.webp/.gif` images when the active session transcript exceeds `imageGuardSessionKB` (default 500 KB / ~110k tokens) and blocks them with a prompt-cache protection hint (delegate to read-only subagent or `/compact`).

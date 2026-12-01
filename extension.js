@@ -16,6 +16,7 @@ const {
   parseIntensity,
   isCompressibleFile,
   parseSessionLog,
+  readTailSessionMetrics,
   estimateSavings,
   auditAntigravityOverhead,
   formatSessionBadge
@@ -133,6 +134,7 @@ function getExtensionConfig() {
     compressMode: cfg.get('compress.mode', 'auto'),
     quotaGuardEnabled: cfg.get('quotaGuard.enabled', true),
     maxUnrangedKB: cfg.get('quotaGuard.maxUnrangedKB', 350),
+    maxDataDumpKB: cfg.get('quotaGuard.maxDataDumpKB', 100),
     imageGuardSessionKB: cfg.get('quotaGuard.imageGuardSessionKB', 500),
     watchdogEnabled: cfg.get('watchdog.enabled', true),
     watchdogTier1KB: cfg.get('watchdog.tier1KB', 500),
@@ -149,6 +151,7 @@ function writePluginConfigFile() {
     const pluginCfg = {
       quotaGuardEnabled: extCfg.quotaGuardEnabled,
       maxUnrangedKB: extCfg.maxUnrangedKB,
+      maxDataDumpKB: extCfg.maxDataDumpKB,
       imageGuardSessionKB: extCfg.imageGuardSessionKB,
       watchdogEnabled: extCfg.watchdogEnabled,
       watchdogTier1KB: extCfg.watchdogTier1KB,
@@ -199,7 +202,10 @@ function updateStatusBar(bar) {
     try {
       const latest = findLatestSessionLog();
       if (latest) {
-        sessionSuffix = formatSessionBadge(fs.statSync(latest).size);
+        const tail = readTailSessionMetrics(latest);
+        if (tail) {
+          sessionSuffix = formatSessionBadge(tail.fileSizeBytes, tail.lastContextTokens);
+        }
       }
     } catch (_) {
       // Ignore stat errors
@@ -504,17 +510,49 @@ async function codeReviewCommand() {
 
 // ── Stats command ──────────────────────────────────────────────────────────
 function findLatestSessionLog() {
-  const searchRoots = [
-    path.join(os.homedir(), '.gemini', 'antigravity', 'brain'),
+  let latestFile = null;
+  let latestMtime = 0;
+
+  const considerFile = (fullPath) => {
+    try {
+      const stat = fs.statSync(fullPath);
+      if (stat.size > 0 && stat.mtimeMs > latestMtime) {
+        latestMtime = stat.mtimeMs;
+        latestFile = fullPath;
+      }
+    } catch (_) {
+      // Ignore stat races
+    }
+  };
+
+  // Fast O(N) scan for Antigravity brain transcripts (prefer compact transcript.jsonl)
+  const brainDir = path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
+  if (fs.existsSync(brainDir)) {
+    try {
+      for (const entry of fs.readdirSync(brainDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const logsDir = path.join(brainDir, entry.name, '.system_generated', 'logs');
+        const compactLog = path.join(logsDir, 'transcript.jsonl');
+        const fullLog = path.join(logsDir, 'transcript_full.jsonl');
+        if (fs.existsSync(compactLog)) {
+          considerFile(compactLog);
+        } else if (fs.existsSync(fullLog)) {
+          considerFile(fullLog);
+        }
+      }
+    } catch (_) {
+      // Ignore unreadable brain directory
+    }
+  }
+
+  // Fallback recursive scan for CLI / Claude Code project logs
+  const fallbackRoots = [
     path.join(os.homedir(), '.gemini', 'config', 'projects'),
     path.join(os.homedir(), '.claude', 'projects')
   ];
 
-  let latestFile = null;
-  let latestMtime = 0;
-
   function scanDir(dir, depth) {
-    if (depth > 4 || !fs.existsSync(dir)) return;
+    if (depth > 3 || !fs.existsSync(dir)) return;
     let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -528,20 +566,12 @@ function findLatestSessionLog() {
         if (entry.name === 'node_modules' || entry.name === '.git') continue;
         scanDir(fullPath, depth + 1);
       } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
-        try {
-          const stat = fs.statSync(fullPath);
-          if (stat.mtimeMs > latestMtime) {
-            latestMtime = stat.mtimeMs;
-            latestFile = fullPath;
-          }
-        } catch (_) {
-          // Ignore stat races
-        }
+        considerFile(fullPath);
       }
     }
   }
 
-  for (const root of searchRoots) {
+  for (const root of fallbackRoots) {
     scanDir(root, 0);
   }
 
@@ -574,29 +604,52 @@ function showStatsCommand(context) {
 
   try {
     const raw = fs.readFileSync(latestFile, 'utf-8');
-    const { outputTokens, cacheReadTokens, turns, model } = parseSessionLog(raw);
+    const stats = parseSessionLog(raw);
+    const cachePct = stats.totalInputTokens > 0
+      ? `${(stats.cacheHitRate * 100).toFixed(1)}%`
+      : 'N/A';
 
-    channel.appendLine(`Session:  ${path.basename(latestFile)}`);
-    channel.appendLine(`Model:    ${model}`);
-    channel.appendLine(`Turns:    ${turns}`);
+    // Show short session identifier (folder UUID for Antigravity logs)
+    const parts = latestFile.split(path.sep);
+    const logsIdx = parts.lastIndexOf('.system_generated');
+    const sessionLabel = logsIdx > 0
+      ? `${parts[logsIdx - 1].slice(0, 8)} (${path.basename(latestFile)})`
+      : path.basename(latestFile);
+
+    channel.appendLine(`Session:          ${sessionLabel}`);
+    channel.appendLine(`Model:            ${stats.model}`);
+    channel.appendLine(`Model turns:      ${stats.turns}`);
+    if (stats.lastContextTokens > 0) {
+      channel.appendLine(`Current context:  ~${stats.lastContextTokens.toLocaleString()} tokens`);
+    }
     channel.appendLine('----------------------------------------');
-    channel.appendLine(`Output tokens:     ${outputTokens.toLocaleString()}`);
-    channel.appendLine(`Cache-read tokens: ${cacheReadTokens.toLocaleString()}`);
+    channel.appendLine(`Uncached input:   ${stats.inputTokens.toLocaleString()}`);
+    channel.appendLine(`Cache-read input: ${stats.cacheReadTokens.toLocaleString()}`);
+    channel.appendLine(`Cache hit rate:   ${cachePct}`);
+    channel.appendLine(`Output tokens:    ${stats.outputTokens.toLocaleString()}`);
     channel.appendLine('----------------------------------------');
 
     const activeMode = isActive() ? getIntensity() : 'off';
     channel.appendLine(`Active Mode:       ${activeMode}`);
 
     if (activeMode !== 'off') {
-      const { ratio, estSaved } = estimateSavings(outputTokens, activeMode);
-      channel.appendLine(`Estimated savings: ~${Math.round(ratio * 100)}%`);
-      if (outputTokens > 0) {
-        channel.appendLine(`Tokens saved:      ~${estSaved.toLocaleString()}`);
+      const { ratio, estSaved } = estimateSavings(stats.outputTokens, activeMode);
+      channel.appendLine(`Estimated savings: ~${Math.round(ratio * 100)}% output`);
+      if (stats.outputTokens > 0) {
+        channel.appendLine(`Tokens saved:      ~${estSaved.toLocaleString()} output tokens`);
       } else {
         channel.appendLine('Tokens saved:      N/A (no token usage logged in this session file)');
       }
     } else {
       channel.appendLine('Caveman Mode is not active.');
+    }
+
+    if (stats.totalInputTokens > 0 && stats.cacheHitRate < 0.70) {
+      channel.appendLine('----------------------------------------');
+      channel.appendLine('Tip: Cache hit <70%. Avoid mid-session model switches, rule edits, or direct image reads.');
+    } else if (stats.lastContextTokens >= 150000) {
+      channel.appendLine('----------------------------------------');
+      channel.appendLine('Tip: Context >150k tokens. Run /compact or start a new chat to cut quadratic input burn.');
     }
     channel.appendLine('========================================');
   } catch (err) {
@@ -623,14 +676,29 @@ function auditOverheadCommand(context) {
   const report = auditAntigravityOverhead({
     configDir: GLOBAL_CONFIG_DIR,
     agentsSkillsDir: path.join(os.homedir(), '.agents', 'skills'),
-    workspacePath: getWorkspacePath()
+    workspacePath: getWorkspacePath(),
+    mcpConfigPaths: [
+      path.join(os.homedir(), '.gemini', 'antigravity', 'mcp_config.json'),
+      path.join(GLOBAL_CONFIG_DIR, 'mcp_config.json')
+    ],
+    brainDir: path.join(os.homedir(), '.gemini', 'antigravity', 'brain')
   });
+
+  const fixedPerTurn = report.totalRuleTokens + report.totalSkillTokens;
 
   channel.appendLine('========================================');
   channel.appendLine('🩺 Antigravity Caveman — Token Overhead Audit');
   channel.appendLine('========================================');
-  channel.appendLine(`Total always-on rule overhead: ~${report.totalRuleTokens.toLocaleString()} tokens/turn`);
-  channel.appendLine(`Over 20 turns (cumulative):    ~${(report.totalRuleTokens * 20).toLocaleString()} input tokens`);
+  channel.appendLine(`Always-on rules overhead:   ~${report.totalRuleTokens.toLocaleString()} tokens/turn`);
+  channel.appendLine(`Skill frontmatter overhead: ~${report.totalSkillTokens.toLocaleString()} tokens/turn (${report.skills.length} skills)`);
+  channel.appendLine(`Combined fixed overhead:    ~${fixedPerTurn.toLocaleString()} tokens/turn (~${(fixedPerTurn * 20).toLocaleString()} over 20 turns)`);
+  if (report.mcpServers.length > 0) {
+    channel.appendLine(`Enabled MCP servers:        ${report.mcpServers.length} (${report.mcpServers.map((m) => m.name).join(', ')})`);
+  }
+  if (report.sessionSummary) {
+    const avgCachePct = (report.sessionSummary.avgCacheHitRate * 100).toFixed(1);
+    channel.appendLine(`Recent sessions (${report.sessionSummary.sessionsAnalyzed}):       ${avgCachePct}% avg Cache Hit | ${report.sessionSummary.heavySessions} heavy (>150k)`);
+  }
   channel.appendLine('----------------------------------------');
   channel.appendLine('Active always-on rule files:');
   if (report.rules.length === 0) {
@@ -641,9 +709,17 @@ function auditOverheadCommand(context) {
     }
   }
 
+  if (report.skills.length > 0) {
+    channel.appendLine('----------------------------------------');
+    channel.appendLine('Top skill descriptions (injected every turn):');
+    for (const s of report.skills.slice(0, 8)) {
+      channel.appendLine(`  ~${String(s.estTokens).padStart(4)} tok  ${s.name}`);
+    }
+  }
+
   channel.appendLine('----------------------------------------');
   if (report.warnings.length === 0) {
-    channel.appendLine('OK: No duplicate skills, bloated rules, or slow sync Python hooks detected.');
+    channel.appendLine('OK: No bloated rules/skills, duplicate skills, cache issues, or slow sync Python hooks detected.');
   } else {
     channel.appendLine(`Findings (${report.warnings.length}):`);
     for (const w of report.warnings) {

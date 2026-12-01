@@ -1,80 +1,59 @@
 ---
 name: cavecrew
 description: >
-  Decision guide for delegating to caveman-style subagents. Tells the main
-  thread WHEN to spawn `cavecrew-investigator` (locate code), `cavecrew-builder`
-  (1-2 file edit), or `cavecrew-reviewer` (diff review) instead of doing the
-  work inline or using vanilla `Explore`. Subagent output is caveman-compressed
-  so the tool-result injected back into main context is ~60% smaller — main
-  context lasts longer across long sessions.
-  Trigger: "delegate to subagent", "use cavecrew", "spawn investigator/builder/reviewer",
-  "save context", "compressed agent output".
+  Delegate heavy exploration, audits, or image checks to Antigravity subagents returning terse
+  caveman bullets so main context stays small. Triggers: /cavecrew, "delegate to subagent", "save context".
 ---
 
-Cavecrew = three subagent presets that emit caveman output. Same job as Anthropic defaults (`Explore`, edit-style agents, reviewer); difference is the tool-result they return is compressed, so main context shrinks per delegation.
+Cavecrew = Antigravity subagent delegation pattern that keeps main thread context slim by demanding compressed bullet findings instead of prose reports.
 
-## When to use cavecrew vs alternatives
+## When to delegate vs stay inline
 
-| Task | Use |
-|---|---|
-| "Where is X defined / what calls Y / list uses of Z" | `cavecrew-investigator` |
-| Same but you also want suggestions/architecture commentary | `Explore` (vanilla) |
-| Surgical edit, ≤2 files, scope obvious | `cavecrew-builder` |
-| New feature / 3+ files / cross-cutting refactor | Main thread or `feature-dev:code-architect` |
-| Review diff, branch, or file for bugs | `cavecrew-reviewer` |
-| Deep code review with rationale + alternatives | `Code Reviewer` (vanilla) |
-| One-line answer you already know | Main thread, no subagent |
+| Task | Antigravity Tool | Output Contract |
+|---|---|---|
+| Broad codebase search / multi-file audit | `invoke_subagent(TypeName="research")` | `file:line -> finding` bullets, <=15 lines |
+| Bulk screenshots / OCR / heavy session image check | `invoke_subagent(TypeName="research")` | Text-only findings (protects main Prompt Cache) |
+| Isolated 1-2 file surgical edit or check | `invoke_subagent(TypeName="self")` | Diff summary + test pass/fail only |
+| Repeated specialized worker | `define_subagent` + `invoke_subagent` | Enforce compact caveman output in `SystemPrompt` |
+| 1-2 targeted lookups already known | Main thread directly | No subagent overhead |
 
-Rule of thumb: **if you'd want the subagent's output in 1/3 the tokens, pick cavecrew. If you'd want prose, pick vanilla.**
+## Required prompt suffix for subagents
 
-## Why this exists (the real win)
-
-Subagent tool results get injected into main context verbatim. A vanilla `Explore` that returns 2k tokens of prose costs 2k tokens of main-context budget every time. The same finding from `cavecrew-investigator` returns ~700 tokens. Across 20 delegations in one session that's the difference between context exhaustion and finishing the task.
-
-## Output contracts
-
-What main thread can rely on per agent:
-
-**`cavecrew-investigator`**
+Always append to delegated `Prompt` (subagents do not always inherit compact habits):
 ```
-<Header>:
-- path:line — `symbol` — short note
-totals: <counts>.
+Return ONLY terse bullets: file:line -> fact/finding. Max 12 lines. No intro, no recap, no raw log dumps.
 ```
-Or `No match.` Always file-path-first, line-number-attached, backticked symbols. Safe to grep with `path:\d+`.
 
-**`cavecrew-builder`**
+## Why this exists
+
+Subagent outputs are injected verbatim into main context. A verbose 2k-token exploration reply burns 2k tokens on EVERY subsequent turn. Demanding terse bullet output cuts that ~65%, keeping Prompt Cache small and sessions clean.
+
+## Output contracts (copy into subagent Prompt)
+
+**Research / Locate (`TypeName="research"`)**
 ```
-<path:line-range> — <change ≤10 words>.
-verified: <re-read OK | mismatch @ path:line>.
+- path:line -> `symbol` -> short fact
+totals: <counts>
 ```
-Or one of: `too-big.` / `needs-confirm.` / `ambiguous.` / `regressed.` (terminal first token).
+Or `No match.`
 
-**`cavecrew-reviewer`**
+**Surgical Edit (`TypeName="self"`)**
 ```
-path:line: <emoji> <severity>: <problem>. <fix>.
-totals: N🔴 N🟡 N🔵 N❓
+- path:line-range -> change (<=10 words)
+verified: pass | fail (<exact error>)
 ```
-Or `No issues.` Findings sorted file → line ascending.
 
-## Chaining patterns
+**Diff Review (`TypeName="research"`)**
+```
+path:line: bug|risk|nit: problem. fix.
+```
+Or `No issues.`
 
-**Locate → fix → verify** (most common):
-1. `cavecrew-investigator` returns site list.
-2. Main thread picks 1-2 sites, hands paths to `cavecrew-builder`.
-3. `cavecrew-reviewer` audits the diff.
+## Rules
 
-**Parallel scout** (when investigation is broad):
-Spawn 2-3 `cavecrew-investigator` calls in one message (different angles: defs vs callers vs tests). Aggregate in main thread.
-
-**Single-shot edit** (when site is already known):
-Skip investigator. Hand exact path:line to `cavecrew-builder` directly.
-
-## What NOT to do
-
-- Don't use `cavecrew-builder` when you don't already know the file. Spawn investigator first or main thread will eat tokens passing context.
-- Don't chain `cavecrew-investigator → cavecrew-builder` for a 5-file refactor. Builder will return `too-big.` and you'll have wasted a turn.
-- Don't ask `cavecrew-reviewer` for "general feedback" — it returns findings only, no architecture opinions. Use `Code Reviewer` for that.
+- Do not spawn subagent for 1-2 known file reads (run directly).
+- Parallelize 2-3 read-only `research` calls in one turn when investigating independent modules.
+- Delegate bulk screenshots / OCR / heavy-session image checks to `research` so main thread keeps text-only Prompt Cache intact.
 - Don't expect prose. Cavecrew output is structured, sometimes terse to the point of cryptic. If a human will read it directly, paraphrase.
 
 ## Auto-clarity (inherited)
