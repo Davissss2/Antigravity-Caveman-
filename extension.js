@@ -22,6 +22,7 @@ const {
   analyzeSessionCacheDrops,
   readTailSessionMetrics,
   aggregateRecentSessions,
+  buildFreshChatHandoff,
   estimateSavings,
   auditAntigravityOverhead,
   isSessionCacheCold,
@@ -149,6 +150,9 @@ function getExtensionConfig() {
     watchdogTier1KB: cfg.get('watchdog.tier1KB', 500),
     watchdogTier2KB: cfg.get('watchdog.tier2KB', 1000),
     watchdogTurnWarn: cfg.get('watchdog.turnWarn', 20),
+    coldBrakeEnabled: cfg.get('watchdog.coldBrakeEnabled', true),
+    coldBrakeMinTokens: cfg.get('watchdog.coldBrakeMinTokens', 120000),
+    autoHandoffEnabled: cfg.get('watchdog.autoHandoffEnabled', false),
     showSessionSize: cfg.get('statusBar.showSessionSize', true)
   };
 }
@@ -166,6 +170,9 @@ function writePluginConfigFile() {
       watchdogTier1KB: extCfg.watchdogTier1KB,
       watchdogTier2KB: extCfg.watchdogTier2KB,
       watchdogTurnWarn: extCfg.watchdogTurnWarn,
+      coldBrakeEnabled: extCfg.coldBrakeEnabled,
+      coldBrakeMinTokens: extCfg.coldBrakeMinTokens,
+      autoHandoffEnabled: extCfg.autoHandoffEnabled,
       compressMode: extCfg.compressMode
     };
     fs.writeFileSync(path.join(PLUGIN_DEST_DIR, 'config.json'), JSON.stringify(pluginCfg, null, 2) + '\n', 'utf-8');
@@ -309,6 +316,7 @@ async function openMenu(bar, extensionPath) {
   items.push({ label: '📝 Generate Commit Message', action: 'cmd', command: 'caveman.generateCommit' });
   items.push({ label: '🔍 Code Review', action: 'cmd', command: 'caveman.codeReview' });
   items.push({ label: '📊 Show Session Stats', action: 'cmd', command: 'caveman.showStats' });
+  items.push({ label: '🔄 Copy Fresh-Chat Handoff', action: 'cmd', command: 'caveman.copyHandoff' });
   items.push({ label: '🩺 Audit Token Overhead', action: 'cmd', command: 'caveman.auditOverhead' });
   items.push({ label: '✂️ Trim Verbose Skill Descriptions', action: 'cmd', command: 'caveman.trimSkillDescriptions' });
   items.push({ label: '🛡️ Install/Update Quota Guard Plugin', action: 'cmd', command: 'caveman.installPlugin' });
@@ -829,6 +837,42 @@ function showStatsCommand(context) {
   }
 }
 
+async function copyHandoffCommand() {
+  const latestFile = findLatestSessionLog();
+  if (!latestFile) {
+    vscode.window.showWarningMessage('⚠️ No active session log found to build a handoff summary.');
+    return;
+  }
+
+  try {
+    const raw = fs.readFileSync(latestFile, 'utf-8');
+    const tail = readTailSessionMetrics(latestFile);
+    const cwd = getWorkspacePath();
+    let gitBranch = '';
+    let gitStatus = '';
+    if (cwd) {
+      gitBranch = (await execGit(['branch', '--show-current'], cwd).catch(() => '')).trim();
+      gitStatus = (await execGit(['status', '--short'], cwd).catch(() => '')).trim();
+    }
+
+    const handoff = buildFreshChatHandoff(raw, {
+      workspaceName: cwd ? path.basename(cwd) : '',
+      gitBranch,
+      gitStatus
+    });
+
+    await vscode.env.clipboard.writeText(handoff.text);
+    const ctxNote = (tail && tail.lastContextTokens > 0)
+      ? ` vs ~${Math.round(tail.lastContextTokens / 1000)}k active chat`
+      : '';
+    vscode.window.showInformationMessage(
+      `🔄 Fresh-Chat Handoff copied (~${handoff.estTokens} tokens${ctxNote}). Open a new chat and paste!`
+    );
+  } catch (err) {
+    vscode.window.showErrorMessage(`❌ Failed to build handoff summary: ${err.message}`);
+  }
+}
+
 async function trimSkillDescriptionsCommand() {
   const report = auditAntigravityOverhead({
     configDir: GLOBAL_CONFIG_DIR,
@@ -1034,6 +1078,10 @@ function activate(context) {
 
   context.subscriptions.push(
     vscode.commands.registerCommand('caveman.showStats', () => showStatsCommand(context))
+  );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('caveman.copyHandoff', copyHandoffCommand)
   );
 
   context.subscriptions.push(

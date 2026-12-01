@@ -1,10 +1,17 @@
 'use strict';
 
 const fs = require('fs');
+const http = require('http');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { evaluateWatchdog, loadPluginConfig, readTailSessionMetrics, parseIntensity } = require('../lib/core');
+const {
+  evaluateWatchdog,
+  loadPluginConfig,
+  readTailSessionMetrics,
+  parseIntensity,
+  buildFreshChatHandoff
+} = require('../lib/core');
 
 function readStdin() {
   return new Promise((resolve) => {
@@ -36,6 +43,70 @@ function writeState(stateFile, state) {
   } catch (_) {
     // Ignore write failure
   }
+}
+
+function createHandoffConversation(handoffText) {
+  return new Promise((resolve) => {
+    const lsAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
+    const csrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
+    if (!lsAddr || !csrf) {
+      resolve(null);
+      return;
+    }
+
+    const [host, portStr] = lsAddr.split(':');
+    const port = Number(portStr);
+    if (!host || !port) {
+      resolve(null);
+      return;
+    }
+
+    const bodyObj = {
+      title: 'Caveman Handoff',
+      tags: ['caveman-handoff'],
+      prompt: [{ text: handoffText }]
+    };
+    if (process.env.ANTIGRAVITY_PROJECT_ID) {
+      bodyObj.projectId = process.env.ANTIGRAVITY_PROJECT_ID;
+    }
+    const body = JSON.stringify(bodyObj);
+
+    const req = http.request({
+      hostname: host,
+      port,
+      path: '/product.v1.ConversationService/CreateConversation',
+      method: 'POST',
+      timeout: 2500,
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(body),
+        'Connect-Protocol-Version': '1',
+        'x-antigravity-csrf-token': csrf
+      }
+    }, (res) => {
+      let resp = '';
+      res.setEncoding('utf-8');
+      res.on('data', (chunk) => { resp += chunk; });
+      res.on('end', () => {
+        if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300) {
+          try {
+            const parsed = JSON.parse(resp);
+            resolve((parsed && parsed.conversation && parsed.conversation.id) || 'created');
+            return;
+          } catch (_) {
+            resolve('created');
+            return;
+          }
+        }
+        resolve(null);
+      });
+    });
+
+    req.on('timeout', () => { req.destroy(); resolve(null); });
+    req.on('error', () => resolve(null));
+    req.write(body);
+    req.end();
+  });
 }
 
 async function main() {
@@ -72,6 +143,13 @@ async function main() {
     // Ignore unreadable AGENTS.md
   }
 
+  const coldBrakeEnabled = process.env.CAVEMAN_COLD_BRAKE === '0'
+    ? false
+    : (cfg.coldBrakeEnabled !== false);
+  const coldBrakeMinTokens = Number(process.env.CAVEMAN_COLD_BRAKE_MIN_TOKENS)
+    || Number(cfg.coldBrakeMinTokens)
+    || 120000;
+
   const result = evaluateWatchdog(payload, prevState, (filePath) => {
     try {
       return fs.statSync(filePath).size;
@@ -83,7 +161,9 @@ async function main() {
     tier2Bytes: (Number(cfg.watchdogTier2KB) || 1000) * 1024,
     turnWarn: Number(cfg.watchdogTurnWarn) || 20,
     metrics: tailMetrics,
-    activeIntensity
+    activeIntensity,
+    coldBrakeEnabled,
+    coldBrakeMinTokens
   });
 
   if (
@@ -92,9 +172,40 @@ async function main() {
       result.nextState.lastTier !== prevState.lastTier
       || Boolean(result.nextState.cacheDropWarned) !== Boolean(prevState.cacheDropWarned)
       || Boolean(result.nextState.coldCacheWarned) !== Boolean(prevState.coldCacheWarned)
+      || Number(result.nextState.coldBrakeLastTs || 0) !== Number(prevState.coldBrakeLastTs || 0)
     )
   ) {
     writeState(stateFile, result.nextState);
+  }
+
+  if (result.terminate && result.errorMessage) {
+    let msg = result.errorMessage;
+    if (cfg.autoHandoffEnabled && payload.transcriptPath && fs.existsSync(payload.transcriptPath)) {
+      try {
+        const rawLog = fs.readFileSync(payload.transcriptPath, 'utf-8');
+        const handoff = buildFreshChatHandoff(rawLog, {
+          pendingPrompt: payload.lastUserInput || ''
+        });
+        const createdId = await createHandoffConversation(handoff.text);
+        if (createdId) {
+          msg += ` Auto-handoff created a fresh conversation (${String(createdId).slice(0, 8)}) with ~${handoff.estTokens} token summary in your sidebar.`;
+        }
+      } catch (_) {
+        // Ignore auto-handoff failures; brake message still protects quota
+      }
+    }
+
+    process.stdout.write(JSON.stringify({
+      injectSteps: [
+        {
+          errorMessage: {
+            userMessage: msg
+          }
+        }
+      ],
+      terminationBehavior: 'terminate'
+    }));
+    return;
   }
 
   if (result.userMarkdown) {

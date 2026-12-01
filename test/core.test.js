@@ -24,6 +24,7 @@ const {
   analyzeSessionCacheDrops,
   readTailSessionMetrics,
   aggregateRecentSessions,
+  buildFreshChatHandoff,
   estimateSavings,
   checkReadFileQuota,
   evaluateWatchdog,
@@ -277,7 +278,109 @@ test('isSessionCacheCold and analyzeSessionCacheDrops detect idle TTL and model 
     }
   );
   assert.ok(coldWatch.userMarkdown && coldWatch.userMarkdown.includes('Idle Cache Alert'));
+  assert.equal(coldWatch.terminate, false);
   assert.equal(coldWatch.nextState.coldCacheWarned, true);
+
+  // 1-shot Cold-Cache Brake fires on >=120k cold session, skips /compact, and allows resend
+  const coldTs = Date.parse('2026-12-01T08:03:00Z');
+  const brake1 = evaluateWatchdog(
+    { transcriptPath: 't.jsonl', invocationNum: 10, lastUserInput: 'fix login bug' },
+    { lastTier: 1 },
+    () => 300 * 1024,
+    {
+      nowMs: now,
+      coldBrakeEnabled: true,
+      coldBrakeMinTokens: 120000,
+      metrics: { fileSizeBytes: 300 * 1024, lastContextTokens: 180000, lastCacheHitRate: 0.92, lastTimestampMs: coldTs }
+    }
+  );
+  assert.equal(brake1.terminate, true);
+  assert.ok(brake1.errorMessage && brake1.errorMessage.includes('Cold-Cache Brake'));
+  assert.equal(brake1.nextState.coldBrakeLastTs, coldTs);
+
+  // Immediate resend passes through (same lastTimestampMs)
+  const brakeResend = evaluateWatchdog(
+    { transcriptPath: 't.jsonl', invocationNum: 11, lastUserInput: 'fix login bug' },
+    brake1.nextState,
+    () => 300 * 1024,
+    {
+      nowMs: now + 5000,
+      coldBrakeEnabled: true,
+      coldBrakeMinTokens: 120000,
+      metrics: { fileSizeBytes: 300 * 1024, lastContextTokens: 180000, lastCacheHitRate: 0.92, lastTimestampMs: coldTs }
+    }
+  );
+  assert.equal(brakeResend.terminate, false);
+
+  // /compact is never blocked
+  const compactPass = evaluateWatchdog(
+    { transcriptPath: 't.jsonl', invocationNum: 10, lastUserInput: '/compact' },
+    { lastTier: 1 },
+    () => 300 * 1024,
+    {
+      nowMs: now,
+      coldBrakeEnabled: true,
+      coldBrakeMinTokens: 120000,
+      metrics: { fileSizeBytes: 300 * 1024, lastContextTokens: 180000, lastCacheHitRate: 0.92, lastTimestampMs: coldTs }
+    }
+  );
+  assert.equal(compactPass.terminate, false);
+});
+
+test('buildFreshChatHandoff extracts concise goals, assistant state, git status, and pending task', () => {
+  const transcript = [
+    JSON.stringify({ type: 'USER_INPUT', content: '<USER_REQUEST>\nFix quota guard allow contract\n</USER_REQUEST>' }),
+    JSON.stringify({ type: 'PLANNER_RESPONSE', content: 'Updated hooks/quota-guard.js to return decision:allow.' }),
+    JSON.stringify({ type: 'USER_INPUT', content: 'Add compact mode' })
+  ].join('\n');
+
+  const handoff = buildFreshChatHandoff(transcript, {
+    workspaceName: 'Antigravity Caveman',
+    gitBranch: 'master',
+    gitStatus: ' M lib/core.js\n M extension.js',
+    pendingPrompt: 'Run final release build'
+  });
+  assert.ok(handoff.text.includes('Antigravity Caveman'));
+  assert.ok(handoff.text.includes('Fix quota guard allow contract'));
+  assert.ok(handoff.text.includes('Updated hooks/quota-guard.js'));
+  assert.ok(handoff.text.includes('M lib/core.js'));
+  assert.ok(handoff.text.includes('Run final release build'));
+  assert.ok(handoff.estTokens > 20 && handoff.estTokens < 500);
+});
+
+test('hooks/context-watchdog.js emits official PreInvocation terminate+errorMessage on cold heavy session', () => {
+  const hookPath = path.join(__dirname, '..', 'hooks', 'context-watchdog.js');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'caveman-wd-'));
+  try {
+    const logPath = path.join(tmp, 'transcript.jsonl');
+    const oldTs = new Date(Date.now() - 8 * 60 * 1000).toISOString();
+    fs.writeFileSync(
+      logPath,
+      JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: oldTs, input_tokens: 10000, cache_read_tokens: 170000, output_tokens: 400 }) + '\n',
+      'utf-8'
+    );
+
+    const convId = `test-cold-${Date.now()}`;
+    const res1 = cp.spawnSync(process.execPath, [hookPath], {
+      input: JSON.stringify({ conversationId: convId, transcriptPath: logPath, invocationNum: 12, lastUserInput: 'continue feature' }),
+      encoding: 'utf-8'
+    });
+    assert.equal(res1.status, 0);
+    const out1 = JSON.parse(res1.stdout);
+    assert.equal(out1.terminationBehavior, 'terminate');
+    assert.ok(out1.injectSteps[0].errorMessage.userMessage.includes('Cold-Cache Brake'));
+
+    // Second send passes through without terminating
+    const res2 = cp.spawnSync(process.execPath, [hookPath], {
+      input: JSON.stringify({ conversationId: convId, transcriptPath: logPath, invocationNum: 13, lastUserInput: 'continue feature' }),
+      encoding: 'utf-8'
+    });
+    assert.equal(res2.status, 0);
+    const out2 = JSON.parse(res2.stdout);
+    assert.notEqual(out2.terminationBehavior, 'terminate');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test('getSessionHealthLevel flags warning on high context and critical on tier2 or low cache hit', () => {

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.5.0
+
+- **1-Shot Cold-Cache Brake (`PreInvocation` `terminationBehavior: "terminate"`)**: Stops turns **before calling the model (0 tokens burned)** when resuming a heavy (`>=120k`) cold (`>=4m` idle) conversation, preventing accidental 120k–350k uncached input spikes. Strictly 1-shot per idle pause — resending proceeds immediately, and `/compact` is never blocked.
+- **Official Auto-Handoff (`ConversationService/CreateConversation`)**: Optional `antigravityCaveman.watchdog.autoHandoffEnabled` automatically spawns a clean new conversation pre-seeded with a ~1k-token local Node handoff summary when Cold-Cache Brake triggers (~99% cheaper than cold `/compact`).
+- **One-Click `🔄 Caveman: Copy Fresh-Chat Handoff`**: Extracts recent user goals, latest assistant state, git branch, and `git status --short` in <10 ms (0 tokens) ready to paste into a brand-new chat.
+
 ## 2.4.0
 
 - **Idle Prompt-Cache TTL Detector (`isSessionCacheCold`)**: Status Bar now flags heavy idle sessions (`>=80k` context idle `>=4 min`) as `· ~XXk · cold` BEFORE you send the next prompt, and Context Watchdog emits a one-shot zero-token alert when resuming a cold heavy thread so you can `/compact` or start a fresh chat instead of paying 100% uncached input.

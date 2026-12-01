@@ -2,7 +2,7 @@
   "name": "antigravity-caveman",
   "displayName": "🦖 Antigravity Caveman",
   "description": "Toggle caveman token compression for Antigravity AI — adds a status bar menu to activate/deactivate directly in the IDE",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "publisher": "Davissss2",
   "license": "MIT",
   "homepage": "https://github.com/Davissss2/Antigravity-Caveman-#readme",
@@ -66,6 +66,10 @@
       {
         "command": "caveman.showStats",
         "title": "🦖 Caveman: Show Session Stats"
+      },
+      {
+        "command": "caveman.copyHandoff",
+        "title": "🔄 Caveman: Copy Fresh-Chat Handoff"
       },
       {
         "command": "caveman.auditOverhead",
@@ -140,6 +144,22 @@
           "default": 20,
           "minimum": 5,
           "description": "Invocation count triggering first /compact recommendation."
+        },
+        "antigravityCaveman.watchdog.coldBrakeEnabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "1-shot PreInvocation Cold-Cache Brake: stops a turn BEFORE calling the model (0 tokens burned) when resuming a cold (>=4m idle) heavy session. Resending immediately proceeds."
+        },
+        "antigravityCaveman.watchdog.coldBrakeMinTokens": {
+          "type": "number",
+          "default": 120000,
+          "minimum": 50000,
+          "description": "Minimum live context tokens required before the 1-shot Cold-Cache Brake activates on an idle session."
+        },
+        "antigravityCaveman.watchdog.autoHandoffEnabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "When Cold-Cache Brake triggers and Antigravity ConversationService env vars are available, automatically spin up a fresh conversation seeded with a compact ~1k-token handoff summary."
         },
         "antigravityCaveman.statusBar.showSessionSize": {
           "type": "boolean",

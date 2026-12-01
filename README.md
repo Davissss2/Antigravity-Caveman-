@@ -56,9 +56,12 @@ Every time Prompt Cache breaks on a 200k-token chat, the next single turn pays *
 - **🚀 Output Token Compression (`lite`, `full`, `compact`, `ultra`, `nano`)**: New **`compact`** mode sits right between `full` and `ultra` — shorter 1-line bullets, zero recaps, still fully readable with no cryptic math symbols.
 - **🛡️ Native Antigravity Quota Guard (`PreToolUse`, <15 ms Node)**:
   - Blocks unranged reads of lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `go.sum`, `Cargo.lock`), minified/map bundles (`*.min.js`, `*.map`), large data/log dumps (`>100 KB` `.log/.sql/.csv/.json/.jsonl/.xml/.svg/.har`), `>350 KB` unranged files, and direct images in heavy sessions.
-- **⏱️ Zero-Token Context & Idle Cache Watchdog (`PreInvocation`)**:
-  - Reads exact live context tokens from the last 64 KB of `transcript.jsonl` (<2 ms) — no slow full-file scans, **0 tokens injected to the model**.
-  - One-shot `user_markdown` alerts for Tier 1/Tier 2 context growth, Prompt Cache drops (`<35%` hit rate), idle cache-TTL expiry (`>=4 min` at `>=80k`), and smart suggestions to switch to `compact`/`ultra`.
+- **⏱️ Zero-Token Context & Idle Cache Watchdog + 1-Shot Cold-Cache Brake (`PreInvocation`)**:
+  - Reads exact live context tokens from the last 64 KB of `transcript.jsonl` (<2 ms) — **0 tokens injected to the model**.
+  - **1-Shot Cold-Cache Brake**: When resuming a heavy (`>=120k`) idle (`>=4m`) thread, stops the turn **before calling the model (0 tokens burned)** so you can open a fresh chat or run `/compact` (resending passes immediately). Optionally triggers official `ConversationService/CreateConversation` auto-handoff (~1k tokens vs ~200k cold `/compact`).
+  - One-shot `user_markdown` alerts for Tier 1/Tier 2 context growth, Prompt Cache drops (`<35%`), and smart suggestions to switch to `compact`/`ultra`.
+- **🔄 One-Click Fresh-Chat Handoff (`Copy Fresh-Chat Handoff`)**:
+  - Builds a ~500–1,200 token local summary (`transcript.jsonl` + git branch/status) in <10 ms with 0 tokens so starting a fresh chat takes 2 seconds instead of paying 200k uncached.
 - **📊 Real Antigravity Session Stats + 7-Day Telemetry + Cache-Drop Forensics**:
   - Reads native Antigravity `PLANNER_RESPONSE` fields (`input_tokens`, `cache_read_tokens`, `output_tokens`).
   - Displays current context window, Cache Hit %, estimated output tokens saved, **7-day cumulative totals**, and **per-cause Cache Drop Forensics** (`Idle TTL`, `Model switch`, `Image/media`, `Async/system msg`).
@@ -114,6 +117,7 @@ Click `🦖 Caveman` in the Status Bar or press `Ctrl+Shift+P` (`Cmd+Shift+P` on
 - **`🦖 Caveman: Generate Commit Message`**: Copies sanitized staged/unstaged diff (lockfiles/maps excluded, 24 KB cap) wrapped in `/caveman-commit`.
 - **`🦖 Caveman: Code Review`**: Copies sanitized file/workspace diff (24 KB cap) wrapped in `/caveman-review`.
 - **`🦖 Caveman: Show Session Stats`**: Displays live session tokens, Cache Hit %, Cache-Drop Forensics, estimated output savings, and 7-day cumulative stats.
+- **`🔄 Caveman: Copy Fresh-Chat Handoff`**: Copies a compact ~1k-token handoff summary (recent goals + assistant state + git status, 0 tokens) ready to paste into a new chat.
 - **`🩺 Caveman: Audit Token Overhead`**: Reports always-on rule tokens, installed skill frontmatter tokens, enabled MCP servers, recent cache hit health, duplicate skills, and slow sync Python hooks.
 - **`✂️ Caveman: Trim Verbose Skill Descriptions`**: Multi-select offline trimmer for heavy (`>=100 tok/turn`) skill YAML descriptions.
 - **`🛡️ Caveman: Install/Update Quota Guard Plugin`**: Installs/updates native Antigravity hooks in `~/.gemini/config/plugins/antigravity-caveman/`.
@@ -140,7 +144,7 @@ Synced automatically to `~/.gemini/config/plugins/antigravity-caveman/config.jso
 - `antigravityCaveman.defaultIntensity`: `lite` | `full` | `compact` | `ultra` | `nano` | `wenyan-*`
 - `antigravityCaveman.compress.mode`: `auto` | `local` (pure Node, 0 tokens, no Python) | `llm` (Python + Claude)
 - `antigravityCaveman.quotaGuard.enabled` / `maxUnrangedKB` (`350`) / `maxDataDumpKB` (`100`) / `imageGuardSessionKB` (`500`)
-- `antigravityCaveman.watchdog.enabled` / `tier1KB` (`500`) / `tier2KB` (`1000`) / `turnWarn` (`20`)
+- `antigravityCaveman.watchdog.enabled` / `tier1KB` (`500`) / `tier2KB` (`1000`) / `turnWarn` (`20`) / `coldBrakeEnabled` (`true`) / `coldBrakeMinTokens` (`120000`) / `autoHandoffEnabled` (`false`)
 - `antigravityCaveman.statusBar.showSessionSize`: show passive context + cache hit / `cold` badge on focus
 
 Environment overrides (`CAVEMAN_QUOTA_GUARD=0`, `CAVEMAN_MAX_UNRANGED_KB`, `CAVEMAN_MAX_DATADUMP_KB`, `CAVEMAN_IMAGE_GUARD_KB`, `CAVEMAN_WATCHDOG=0`) take precedence over `config.json`.
