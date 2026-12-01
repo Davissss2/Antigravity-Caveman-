@@ -29,7 +29,10 @@ const {
   auditAntigravityOverhead,
   DEFAULT_PLUGIN_CONFIG,
   loadPluginConfig,
-  formatSessionBadge
+  formatSessionBadge,
+  getSessionHealthLevel,
+  DIFF_EXCLUDE_PATHSPECS,
+  capDiffOutput
 } = require('../lib/core');
 
 test('buildCavemanBlock includes markers, valid intensity, and stays compact (<150 est tokens)', () => {
@@ -234,10 +237,31 @@ test('loadPluginConfig merges valid config.json and falls back cleanly on missin
   }
 });
 
-test('formatSessionBadge prefers exact context tokens and falls back to file size', () => {
+test('formatSessionBadge prefers exact context tokens + cache hit and falls back to file size', () => {
   assert.equal(formatSessionBadge(10 * 1024), '');
   assert.equal(formatSessionBadge(450 * 1024), ' · ~100k');
   assert.equal(formatSessionBadge(10 * 1024, 48200), ' · ~48k');
+  assert.equal(formatSessionBadge(10 * 1024, 48200, 0.942), ' · ~48k · 94%');
+});
+
+test('getSessionHealthLevel flags warning on high context and critical on tier2 or low cache hit', () => {
+  assert.equal(getSessionHealthLevel(40000, 0.92), 'normal');
+  assert.equal(getSessionHealthLevel(130000, 0.92), 'warning');
+  assert.equal(getSessionHealthLevel(240000, 0.92), 'critical');
+  assert.equal(getSessionHealthLevel(45000, 0.30), 'critical');
+});
+
+test('capDiffOutput keeps short diffs intact and caps huge diffs with stat header', () => {
+  assert.ok(DIFF_EXCLUDE_PATHSPECS.some((p) => p.includes('package-lock.json')));
+  const small = capDiffOutput('diff --git a/a.js b/a.js', 'a.js | 2 +-', 1000);
+  assert.equal(small.truncated, false);
+  assert.equal(small.text, 'diff --git a/a.js b/a.js');
+
+  const big = capDiffOutput('x'.repeat(30000), 'src/app.js | 500 +++', 4000);
+  assert.equal(big.truncated, true);
+  assert.ok(big.text.startsWith('src/app.js | 500 +++'));
+  assert.ok(big.text.includes('truncated'));
+  assert.ok(big.text.length <= 4200);
 });
 
 test('evaluateWatchdog warns once per tier, uses real context tokens, and detects cache drops', () => {

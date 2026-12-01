@@ -23,7 +23,10 @@ const {
   aggregateRecentSessions,
   estimateSavings,
   auditAntigravityOverhead,
-  formatSessionBadge
+  formatSessionBadge,
+  getSessionHealthLevel,
+  DIFF_EXCLUDE_PATHSPECS,
+  capDiffOutput
 } = require('./lib/core');
 
 // ── Paths ──────────────────────────────────────────────────────────────────
@@ -183,16 +186,36 @@ function syncNativePluginFiles(extensionPath) {
 }
 
 function autoSyncInstalledPlugin(extensionPath) {
-  const destManifestPath = path.join(PLUGIN_DEST_DIR, 'plugin.json');
   const srcManifestPath = path.join(extensionPath, 'plugin.json');
-  if (!fs.existsSync(destManifestPath) || !fs.existsSync(srcManifestPath)) return;
+  if (!fs.existsSync(srcManifestPath)) return;
   try {
-    const installed = JSON.parse(fs.readFileSync(destManifestPath, 'utf-8'));
     const bundled = JSON.parse(fs.readFileSync(srcManifestPath, 'utf-8'));
-    if (installed.version !== bundled.version) {
-      syncNativePluginFiles(extensionPath);
-    } else if (!fs.existsSync(path.join(PLUGIN_DEST_DIR, 'config.json'))) {
-      writePluginConfigFile();
+    const destManifestPath = path.join(PLUGIN_DEST_DIR, 'plugin.json');
+    const pluginInstalled = fs.existsSync(destManifestPath);
+    let versionChanged = false;
+
+    if (pluginInstalled) {
+      const installed = JSON.parse(fs.readFileSync(destManifestPath, 'utf-8'));
+      if (installed.version !== bundled.version) {
+        versionChanged = true;
+        syncNativePluginFiles(extensionPath);
+      } else if (!fs.existsSync(path.join(PLUGIN_DEST_DIR, 'config.json'))) {
+        writePluginConfigFile();
+      }
+    }
+
+    // Keep installed skills & AGENTS.md rules fresh on extension upgrade
+    const markerPath = path.join(SKILLS_DIR, '.caveman-version');
+    const syncedSkillVersion = readFileSafe(markerPath).trim();
+    if (isActive() && (versionChanged || syncedSkillVersion !== bundled.version)) {
+      installSkills(extensionPath);
+      writeAgentsMd(getIntensity());
+      try {
+        fs.mkdirSync(SKILLS_DIR, { recursive: true });
+        fs.writeFileSync(markerPath, bundled.version, 'utf-8');
+      } catch (_) {
+        // Ignore version marker write error
+      }
     }
   } catch (_) {
     // Ignore auto-sync errors
@@ -202,13 +225,25 @@ function autoSyncInstalledPlugin(extensionPath) {
 function updateStatusBar(bar) {
   const extCfg = getExtensionConfig();
   let sessionSuffix = '';
+  let health = 'normal';
+  let detailLine = '';
   if (extCfg.showSessionSize) {
     try {
       const latest = findLatestSessionLog();
       if (latest) {
         const tail = readTailSessionMetrics(latest);
         if (tail) {
-          sessionSuffix = formatSessionBadge(tail.fileSizeBytes, tail.lastContextTokens);
+          sessionSuffix = formatSessionBadge(tail.fileSizeBytes, tail.lastContextTokens, tail.lastCacheHitRate);
+          health = getSessionHealthLevel(tail.lastContextTokens, tail.lastCacheHitRate, {
+            tier1Tokens: Math.round((extCfg.watchdogTier1KB / 4.5) * 1000),
+            tier2Tokens: Math.round((extCfg.watchdogTier2KB / 4.5) * 1000)
+          });
+          if (tail.lastContextTokens > 0) {
+            const cacheStr = typeof tail.lastCacheHitRate === 'number'
+              ? ` | Cache hit: ${Math.round(tail.lastCacheHitRate * 100)}%`
+              : '';
+            detailLine = `\nContext: ~${Math.round(tail.lastContextTokens / 1000)}k tokens${cacheStr}`;
+          }
         }
       }
     } catch (_) {
@@ -219,12 +254,23 @@ function updateStatusBar(bar) {
   if (isActive()) {
     const intensity = getIntensity();
     bar.text = `🦖 Caveman: ${intensity}${sessionSuffix}`;
-    bar.tooltip = 'Caveman Mode is ACTIVE — click to change, audit overhead, or deactivate';
-    bar.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
+    const healthHint = health === 'critical'
+      ? '\nHigh context or low cache hit — run /compact or start a new chat.'
+      : (health === 'warning' ? '\nSession growing — consider /compact soon.' : '');
+    bar.tooltip = `Caveman Mode ACTIVE (${intensity})${detailLine}${healthHint}\nClick to open menu.`;
+    if (health === 'critical') {
+      bar.backgroundColor = new vscode.ThemeColor('statusBarItem.errorBackground');
+    } else if (health === 'warning') {
+      bar.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
+    } else {
+      bar.backgroundColor = undefined;
+    }
   } else {
     bar.text = `👤 Caveman: off${sessionSuffix}`;
-    bar.tooltip = 'Caveman Mode is OFF — click to activate';
-    bar.backgroundColor = undefined;
+    bar.tooltip = `Caveman Mode OFF${detailLine}\nClick to activate.`;
+    bar.backgroundColor = health === 'critical'
+      ? new vscode.ThemeColor('statusBarItem.errorBackground')
+      : undefined;
   }
 }
 
@@ -284,7 +330,17 @@ async function openMenu(bar, extensionPath) {
   } else if (pick.action === 'intensity') {
     installSkills(extensionPath);
     writeAgentsMd(pick.intensity);
-    vscode.window.showInformationMessage(`🦖 Intensity changed to: ${pick.intensity}`);
+    let cacheNote = '';
+    try {
+      const latest = findLatestSessionLog();
+      const tail = latest ? readTailSessionMetrics(latest) : null;
+      if (tail && tail.lastContextTokens >= 50000) {
+        cacheNote = ` (Note: active chat is ~${Math.round(tail.lastContextTokens / 1000)}k tokens — rule edit resets Prompt Cache on next turn; best for new chat or after /compact.)`;
+      }
+    } catch (_) {
+      // Ignore cache note error
+    }
+    vscode.window.showInformationMessage(`🦖 Intensity changed to: ${pick.intensity}${cacheNote}`);
   }
 
   updateStatusBar(bar);
@@ -485,21 +541,32 @@ async function generateCommitMessageCommand() {
   }
 
   try {
-    let diff = (await execGit(['diff', '--cached'], cwd)).trim();
-    let msg = '🦖 Staged changes compiled and copied to clipboard!';
+    let diffArgs = ['diff', '--cached', '--', '.', ...DIFF_EXCLUDE_PATHSPECS];
+    let statArgs = ['diff', '--cached', '--stat', '--', '.', ...DIFF_EXCLUDE_PATHSPECS];
+    let diff = (await execGit(diffArgs, cwd)).trim();
+    let msg = '🦖 Staged changes compiled and copied to clipboard (lockfiles/maps excluded)!';
 
     if (!diff) {
-      diff = (await execGit(['diff'], cwd)).trim();
+      diffArgs = ['diff', '--', '.', ...DIFF_EXCLUDE_PATHSPECS];
+      statArgs = ['diff', '--stat', '--', '.', ...DIFF_EXCLUDE_PATHSPECS];
+      diff = (await execGit(diffArgs, cwd)).trim();
       if (diff) {
         msg = '⚠️ No staged changes. Unstaged changes compiled and copied to clipboard!';
       } else {
         const status = (await execGit(['status', '--short'], cwd)).trim();
         diff = status || 'No changes.';
+        statArgs = null;
         msg = '⚠️ No diff found. Git status copied to clipboard!';
       }
     }
 
-    const prompt = `/caveman-commit\nGenerate a conventional commit message for the following changes:\n\n\`\`\`diff\n${diff}\n\`\`\``;
+    const stat = statArgs ? (await execGit(statArgs, cwd).catch(() => '')).trim() : '';
+    const capped = capDiffOutput(diff, stat, 24000);
+    if (capped.truncated) {
+      msg += ` (Capped to 24 KB to protect context window.)`;
+    }
+
+    const prompt = `/caveman-commit\nGenerate a conventional commit message for the following changes:\n\n\`\`\`diff\n${capped.text}\n\`\`\``;
     await vscode.env.clipboard.writeText(prompt);
     vscode.window.showInformationMessage(msg);
   } catch (err) {
@@ -512,10 +579,12 @@ async function codeReviewCommand() {
   const editor = vscode.window.activeTextEditor;
   const cwd = getWorkspacePath(editor ? editor.document.uri : undefined);
 
-  const copyPrompt = async (codeContent, successMsg) => {
-    const prompt = `/caveman-review\nReview the following changes/code:\n\n\`\`\`\n${codeContent}\n\`\`\``;
+  const copyPrompt = async (codeContent, successMsg, statText = '') => {
+    const capped = capDiffOutput(codeContent, statText, 24000);
+    const note = capped.truncated ? ' (Capped to 24 KB to protect context window.)' : '';
+    const prompt = `/caveman-review\nReview the following changes/code:\n\n\`\`\`\n${capped.text}\n\`\`\``;
     await vscode.env.clipboard.writeText(prompt);
-    vscode.window.showInformationMessage(successMsg);
+    vscode.window.showInformationMessage(`${successMsg}${note}`);
   };
 
   if (editor && fs.existsSync(editor.document.fileName)) {
@@ -551,9 +620,10 @@ async function codeReviewCommand() {
 
   if (cwd) {
     try {
-      const diff = (await execGit(['diff'], cwd)).trim();
+      const diff = (await execGit(['diff', '--', '.', ...DIFF_EXCLUDE_PATHSPECS], cwd)).trim();
       if (diff) {
-        await copyPrompt(diff, '🦖 Workspace diff compiled and copied to clipboard!');
+        const stat = (await execGit(['diff', '--stat', '--', '.', ...DIFF_EXCLUDE_PATHSPECS], cwd).catch(() => '')).trim();
+        await copyPrompt(diff, '🦖 Workspace diff compiled and copied to clipboard (lockfiles/maps excluded)!', stat);
       } else {
         vscode.window.showWarningMessage('⚠️ No active editor and no git diff in workspace to review.');
       }

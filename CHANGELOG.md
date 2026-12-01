@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.3.0
+
+- **Auto-Sync Bundled Skills & Rules on Upgrade**: `autoSyncInstalledPlugin()` now refreshes `~/.gemini/config/skills/` and active `AGENTS.md` micro-rules whenever the extension upgrades, preventing stale skill definitions after `.vsix` updates.
+- **Diff Sanitizer & 24 KB Token Cap (`Generate Commit Message` & `Code Review`)**: Automatically excludes lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `Cargo.lock`, `go.sum`) and minified/map assets from copied diffs, prepending `--stat` and capping huge diffs at 24 KB to protect context/quota.
+- **Smart Status Bar Health & Cache Hit %**: Shows live context + Prompt Cache Hit % (`· ~48k · 94%`) and adapts background color semantically (`normal` <110k, `warning` >=110k, `error` >=220k or Cache Hit <50%).
+- **Mid-Session Cache-Reset Notice**: Switching intensity during a heavy active chat (>50k tokens) now warns that updating `AGENTS.md` invalidates Prompt Cache on the next turn.
+
 ## 2.2.0
 
 - **Critical Fix — `PreToolUse` Quota Guard Allow Contract (`hooks/quota-guard.js`)**: Antigravity requires `{"decision":"allow"}` for permitted tool calls; returning `{}` caused silent denials on normal `read_file` calls. Fixed across all non-deny/fallback paths.
