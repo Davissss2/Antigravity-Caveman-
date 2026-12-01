@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.6.0
+
+- **Interactive 3-Button Cold-Cache Prompt (`extension.js` + `hooks/context-watchdog.js`)**: When the 1-shot Cold-Cache Brake fires (0 tokens burned), the extension listens via zero-polling `fs.watch` on `cold-brake-signal.json` and pops up a 3-button IDE notification:
+  - **`New Chat + Context`**: Builds a compact ~1k-token handoff (goals + assistant state + git status + pending prompt), automatically spawns a new chat via official `ConversationService/CreateConversation` when available, and copies to clipboard as guaranteed fallback.
+  - **`Compact Current Chat`**: Copies `/compact` to clipboard for instant 1-paste execution.
+  - **`Continue Here`**: Re-copies your pending prompt so resending immediately proceeds through the unlocked 1-shot brake.
+
 ## 2.5.0
 
 - **1-Shot Cold-Cache Brake (`PreInvocation` `terminationBehavior: "terminate"`)**: Stops turns **before calling the model (0 tokens burned)** when resuming a heavy (`>=120k`) cold (`>=4m` idle) conversation, preventing accidental 120k–350k uncached input spikes. Strictly 1-shot per idle pause — resending proceeds immediately, and `/compact` is never blocked.

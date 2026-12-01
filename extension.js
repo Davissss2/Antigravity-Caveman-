@@ -23,6 +23,7 @@ const {
   readTailSessionMetrics,
   aggregateRecentSessions,
   buildFreshChatHandoff,
+  createHandoffConversation,
   estimateSavings,
   auditAntigravityOverhead,
   isSessionCacheCold,
@@ -40,8 +41,11 @@ const PLUGIN_DEST_DIR   = path.join(PLUGINS_DIR, 'antigravity-caveman');
 const AGENTS_MD         = path.join(GLOBAL_CONFIG_DIR, 'AGENTS.md');
 const GEMINI_MD         = path.join(os.homedir(), '.gemini', 'GEMINI.md');
 const GIT_MAX_BUFFER    = 10 * 1024 * 1024; // 10 MB
+const BRAKE_SIGNAL_FILE = 'cold-brake-signal.json';
 
 let statsChannel = null;
+let brakeWatcher = null;
+let lastHandledBrakeId = '';
 
 // ── State helpers ──────────────────────────────────────────────────────────
 function readFileSafe(filePath) {
@@ -932,9 +936,121 @@ async function trimSkillDescriptionsCommand() {
   }
 }
 
+async function handleColdBrakeSignal(signalPath) {
+  let signal;
+  try {
+    if (!fs.existsSync(signalPath)) return;
+    signal = JSON.parse(fs.readFileSync(signalPath, 'utf-8'));
+  } catch (_) {
+    return;
+  }
+
+  if (!signal || !signal.id || signal.id === lastHandledBrakeId) return;
+  if (signal.timestamp && (Date.now() - signal.timestamp) > 30000) return;
+  lastHandledBrakeId = signal.id;
+
+  const ctxK = signal.contextTokens ? Math.round(signal.contextTokens / 1000) : 120;
+  const idleMin = signal.idleMin || 4;
+
+  if (signal.autoCreatedId) {
+    vscode.window.showInformationMessage(
+      `❄️ Cold Cache (~${ctxK}k, idle ${idleMin}m) — 0 tokens burned. Fresh chat (${String(signal.autoCreatedId).slice(0, 8)}) created with handoff context in your sidebar.`
+    );
+    return;
+  }
+
+  const choice = await vscode.window.showWarningMessage(
+    `❄️ Cold Cache (~${ctxK}k ctx, idle ${idleMin}m) — 0 tokens burned. How do you want to continue?`,
+    'New Chat + Context',
+    'Compact Current Chat',
+    'Continue Here'
+  );
+
+  if (choice === 'New Chat + Context') {
+    const logPath = (signal.transcriptPath && fs.existsSync(signal.transcriptPath))
+      ? signal.transcriptPath
+      : findLatestSessionLog();
+    const raw = logPath ? readFileSafe(logPath) : '';
+    const cwd = getWorkspacePath();
+    let gitBranch = '';
+    let gitStatus = '';
+    if (cwd) {
+      gitBranch = (await execGit(['branch', '--show-current'], cwd).catch(() => '')).trim();
+      gitStatus = (await execGit(['status', '--short'], cwd).catch(() => '')).trim();
+    }
+    const handoff = buildFreshChatHandoff(raw, {
+      workspaceName: cwd ? path.basename(cwd) : '',
+      gitBranch,
+      gitStatus,
+      pendingPrompt: signal.pendingPrompt || ''
+    });
+
+    const createdId = await createHandoffConversation(handoff.text, {
+      lsAddress: signal.lsAddress,
+      csrfToken: signal.csrfToken,
+      projectId: signal.projectId
+    });
+    await vscode.env.clipboard.writeText(handoff.text);
+
+    if (createdId) {
+      vscode.window.showInformationMessage(
+        `🔄 Fresh chat (${String(createdId).slice(0, 8)}) opened with ~${handoff.estTokens} token handoff (also copied to clipboard).`
+      );
+    } else {
+      vscode.window.showInformationMessage(
+        `🔄 Handoff copied (~${handoff.estTokens} tokens vs ~${ctxK}k cold chat). Open a new chat and press Ctrl+V!`
+      );
+    }
+  } else if (choice === 'Compact Current Chat') {
+    await vscode.env.clipboard.writeText('/compact');
+    vscode.window.showInformationMessage(
+      '📋 "/compact" copied — press Ctrl+V + Enter in the chat box to compact this session.'
+    );
+  } else if (choice === 'Continue Here') {
+    if (signal.pendingPrompt) {
+      await vscode.env.clipboard.writeText(signal.pendingPrompt);
+    }
+    vscode.window.showInformationMessage(
+      '🦖 Brake unlocked for this pause — resend your message to continue in the current chat.'
+    );
+  }
+}
+
+function startColdBrakeWatcher(context) {
+  if (brakeWatcher) {
+    try { brakeWatcher.close(); } catch (_) { /* ignore */ }
+    brakeWatcher = null;
+  }
+  if (!fs.existsSync(PLUGIN_DEST_DIR)) return;
+  const signalPath = path.join(PLUGIN_DEST_DIR, BRAKE_SIGNAL_FILE);
+  try {
+    let debounceTimer = null;
+    brakeWatcher = fs.watch(PLUGIN_DEST_DIR, (_eventType, filename) => {
+      if (filename && String(filename) !== BRAKE_SIGNAL_FILE) return;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        handleColdBrakeSignal(signalPath).catch(() => {});
+      }, 120);
+    });
+    if (context) {
+      context.subscriptions.push({
+        dispose: () => {
+          if (brakeWatcher) {
+            try { brakeWatcher.close(); } catch (_) { /* ignore */ }
+            brakeWatcher = null;
+          }
+        }
+      });
+    }
+  } catch (_) {
+    // Ignore watcher init failures on unsupported filesystems
+  }
+}
+
 function installNativePluginCommand(extensionPath) {
   try {
     syncNativePluginFiles(extensionPath);
+    startColdBrakeWatcher();
     vscode.window.showInformationMessage(
       `🛡️ Antigravity Caveman Plugin installed (${PLUGIN_DEST_DIR}). Quota Guard & Context Watchdog active.`
     );
@@ -1095,10 +1211,16 @@ function activate(context) {
   context.subscriptions.push(
     vscode.commands.registerCommand('caveman.installPlugin', () => installNativePluginCommand(context.extensionPath))
   );
+
+  startColdBrakeWatcher(context);
 }
 
 function deactivate() {
   statsChannel = null;
+  if (brakeWatcher) {
+    try { brakeWatcher.close(); } catch (_) { /* ignore */ }
+    brakeWatcher = null;
+  }
 }
 
 module.exports = { activate, deactivate };

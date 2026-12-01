@@ -1,7 +1,6 @@
 'use strict';
 
 const fs = require('fs');
-const http = require('http');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
@@ -10,7 +9,8 @@ const {
   loadPluginConfig,
   readTailSessionMetrics,
   parseIntensity,
-  buildFreshChatHandoff
+  buildFreshChatHandoff,
+  createHandoffConversation
 } = require('../lib/core');
 
 function readStdin() {
@@ -45,68 +45,13 @@ function writeState(stateFile, state) {
   }
 }
 
-function createHandoffConversation(handoffText) {
-  return new Promise((resolve) => {
-    const lsAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
-    const csrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
-    if (!lsAddr || !csrf) {
-      resolve(null);
-      return;
-    }
-
-    const [host, portStr] = lsAddr.split(':');
-    const port = Number(portStr);
-    if (!host || !port) {
-      resolve(null);
-      return;
-    }
-
-    const bodyObj = {
-      title: 'Caveman Handoff',
-      tags: ['caveman-handoff'],
-      prompt: [{ text: handoffText }]
-    };
-    if (process.env.ANTIGRAVITY_PROJECT_ID) {
-      bodyObj.projectId = process.env.ANTIGRAVITY_PROJECT_ID;
-    }
-    const body = JSON.stringify(bodyObj);
-
-    const req = http.request({
-      hostname: host,
-      port,
-      path: '/product.v1.ConversationService/CreateConversation',
-      method: 'POST',
-      timeout: 2500,
-      headers: {
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(body),
-        'Connect-Protocol-Version': '1',
-        'x-antigravity-csrf-token': csrf
-      }
-    }, (res) => {
-      let resp = '';
-      res.setEncoding('utf-8');
-      res.on('data', (chunk) => { resp += chunk; });
-      res.on('end', () => {
-        if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300) {
-          try {
-            const parsed = JSON.parse(resp);
-            resolve((parsed && parsed.conversation && parsed.conversation.id) || 'created');
-            return;
-          } catch (_) {
-            resolve('created');
-            return;
-          }
-        }
-        resolve(null);
-      });
-    });
-
-    req.on('timeout', () => { req.destroy(); resolve(null); });
-    req.on('error', () => resolve(null));
-    req.write(body);
-    req.end();
-  });
+function writeBrakeSignal(signalPath, data) {
+  try {
+    fs.mkdirSync(path.dirname(signalPath), { recursive: true });
+    fs.writeFileSync(signalPath, JSON.stringify(data), 'utf-8');
+  } catch (_) {
+    // Ignore signal write errors
+  }
 }
 
 async function main() {
@@ -180,13 +125,14 @@ async function main() {
 
   if (result.terminate && result.errorMessage) {
     let msg = result.errorMessage;
+    let createdId = null;
     if (cfg.autoHandoffEnabled && payload.transcriptPath && fs.existsSync(payload.transcriptPath)) {
       try {
         const rawLog = fs.readFileSync(payload.transcriptPath, 'utf-8');
         const handoff = buildFreshChatHandoff(rawLog, {
           pendingPrompt: payload.lastUserInput || ''
         });
-        const createdId = await createHandoffConversation(handoff.text);
+        createdId = await createHandoffConversation(handoff.text);
         if (createdId) {
           msg += ` Auto-handoff created a fresh conversation (${String(createdId).slice(0, 8)}) with ~${handoff.estTokens} token summary in your sidebar.`;
         }
@@ -194,6 +140,26 @@ async function main() {
         // Ignore auto-handoff failures; brake message still protects quota
       }
     }
+
+    // Signal the VS Code extension to display interactive 3-button choice (0 polling)
+    const signalPath = process.env.CAVEMAN_BRAKE_SIGNAL_PATH
+      || path.join(__dirname, '..', 'cold-brake-signal.json');
+    const idleMin = tailMetrics && tailMetrics.lastTimestampMs
+      ? Math.max(1, Math.round((Date.now() - tailMetrics.lastTimestampMs) / 60000))
+      : 4;
+    writeBrakeSignal(signalPath, {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      timestamp: Date.now(),
+      conversationId: payload.conversationId || '',
+      transcriptPath: payload.transcriptPath || '',
+      contextTokens: tailMetrics ? tailMetrics.lastContextTokens : 0,
+      idleMin,
+      pendingPrompt: payload.lastUserInput || '',
+      autoCreatedId: createdId,
+      lsAddress: process.env.ANTIGRAVITY_LS_ADDRESS || '',
+      csrfToken: process.env.ANTIGRAVITY_CSRF_TOKEN || '',
+      projectId: process.env.ANTIGRAVITY_PROJECT_ID || ''
+    });
 
     process.stdout.write(JSON.stringify({
       injectSteps: [

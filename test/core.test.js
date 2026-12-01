@@ -361,14 +361,20 @@ test('hooks/context-watchdog.js emits official PreInvocation terminate+errorMess
     );
 
     const convId = `test-cold-${Date.now()}`;
+    const signalPath = path.join(tmp, 'cold-brake-signal.json');
     const res1 = cp.spawnSync(process.execPath, [hookPath], {
       input: JSON.stringify({ conversationId: convId, transcriptPath: logPath, invocationNum: 12, lastUserInput: 'continue feature' }),
+      env: { ...process.env, CAVEMAN_BRAKE_SIGNAL_PATH: signalPath },
       encoding: 'utf-8'
     });
     assert.equal(res1.status, 0);
     const out1 = JSON.parse(res1.stdout);
     assert.equal(out1.terminationBehavior, 'terminate');
     assert.ok(out1.injectSteps[0].errorMessage.userMessage.includes('Cold-Cache Brake'));
+    assert.ok(fs.existsSync(signalPath), 'should write cold-brake-signal.json for IDE 3-button prompt');
+    const sig = JSON.parse(fs.readFileSync(signalPath, 'utf-8'));
+    assert.equal(sig.pendingPrompt, 'continue feature');
+    assert.equal(sig.contextTokens, 180000);
 
     // Second send passes through without terminating
     const res2 = cp.spawnSync(process.execPath, [hookPath], {
