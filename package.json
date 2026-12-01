@@ -72,6 +72,10 @@
         "title": "🩺 Caveman: Audit Token Overhead"
       },
       {
+        "command": "caveman.trimSkillDescriptions",
+        "title": "✂️ Caveman: Trim Verbose Skill Descriptions"
+      },
+      {
         "command": "caveman.installPlugin",
         "title": "🛡️ Caveman: Install/Update Quota Guard Plugin"
       }
@@ -89,7 +93,7 @@
           "type": "string",
           "enum": ["auto", "local", "llm"],
           "default": "auto",
-          "description": "Compression backend for Compress Active File: 'local' (offline, 0 tokens), 'llm' (Claude API/CLI), or 'auto'."
+          "description": "Compression backend for Compress Active File: 'local' (pure Node.js offline, 0 tokens, no Python needed), 'llm' (Claude API/CLI), or 'auto'."
         },
         "antigravityCaveman.quotaGuard.enabled": {
           "type": "boolean",

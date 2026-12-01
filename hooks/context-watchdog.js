@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { evaluateWatchdog, loadPluginConfig, readTailSessionMetrics } = require('../lib/core');
+const { evaluateWatchdog, loadPluginConfig, readTailSessionMetrics, parseIntensity } = require('../lib/core');
 
 function readStdin() {
   return new Promise((resolve) => {
@@ -62,6 +62,16 @@ async function main() {
   const stateFile = getStateFile(payload.conversationId || payload.transcriptPath);
   const prevState = readState(stateFile);
   const tailMetrics = payload.transcriptPath ? readTailSessionMetrics(payload.transcriptPath) : null;
+  let activeIntensity = null;
+  try {
+    const agentsPath = path.join(os.homedir(), '.gemini', 'config', 'AGENTS.md');
+    if (fs.existsSync(agentsPath)) {
+      activeIntensity = parseIntensity(fs.readFileSync(agentsPath, 'utf-8'));
+    }
+  } catch (_) {
+    // Ignore unreadable AGENTS.md
+  }
+
   const result = evaluateWatchdog(payload, prevState, (filePath) => {
     try {
       return fs.statSync(filePath).size;
@@ -72,7 +82,8 @@ async function main() {
     tier1Bytes: (Number(cfg.watchdogTier1KB) || 500) * 1024,
     tier2Bytes: (Number(cfg.watchdogTier2KB) || 1000) * 1024,
     turnWarn: Number(cfg.watchdogTurnWarn) || 20,
-    metrics: tailMetrics
+    metrics: tailMetrics,
+    activeIntensity
   });
 
   if (

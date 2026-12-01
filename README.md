@@ -20,7 +20,8 @@ Antigravity Caveman is a lightweight, zero-dependency extension that optimizes c
 - **📊 Real Antigravity Session Stats**: Reads native Antigravity `PLANNER_RESPONSE` token telemetry (`input_tokens`, `cache_read_tokens`, `output_tokens`), showing real Cache Hit %, live context size, and estimated output tokens saved.
 - **🎛️ Visual IDE Settings + Auto-Sync Plugin**: Configure all guard/watchdog thresholds and offline compression mode from VS Code Settings UI (`antigravityCaveman.*`), auto-synced to the native plugin on every upgrade.
 - **🩺 Token Overhead Auditor**: Scans `~/.gemini/config/`, `.agents/`, `mcp_config.json`, and recent session logs to expose bloated always-on rules, skill frontmatter overhead, MCP count, duplicate skills, cache drops, and slow synchronous Python hooks.
-- **📂 One-Click Offline File Compression**: Compress markdown/text docs (`CLAUDE.md`, notes) via local deterministic mode (`--local`, **0 API key / 0 tokens**) or Claude LLM (`--llm`) with automatic verified out-of-tree backups.
+- **📂 One-Click Pure-Node Offline File Compression**: Compress markdown/text docs (`CLAUDE.md`, notes) in <5 ms with **0 Python dependency / 0 API key / 0 tokens** (`--local` or `auto` offline) or Claude LLM (`--llm`), with automatic out-of-tree backups.
+- **✂️ Trim Verbose Skill Descriptions**: One-click multi-select tool compresses bloated YAML `description` frontmatter across installed skills to cut fixed per-turn system-prompt overhead.
 - **🌐 Universal Language Support**: Compresses style, not language — Spanish, English, Portuguese, French, etc. stay intact.
 - **🦖 Built-in Status Bar Hub**: Toggle Caveman Mode, switch intensity, run audits, or install the native hooks plugin directly from the Status Bar.
 - **🛠️ 7 Specialized Skills Included**: Auto-installed into `~/.gemini/config/skills/` on activation and cleanly removed on deactivation.

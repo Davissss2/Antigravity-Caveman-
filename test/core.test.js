@@ -17,8 +17,12 @@ const {
   removeCavemanBlock,
   parseIntensity,
   isCompressibleFile,
+  isSensitiveCompressPath,
+  compressMarkdownLocal,
+  compressSkillFrontmatter,
   parseSessionLog,
   readTailSessionMetrics,
+  aggregateRecentSessions,
   estimateSavings,
   checkReadFileQuota,
   evaluateWatchdog,
@@ -269,6 +273,89 @@ test('evaluateWatchdog warns once per tier, uses real context tokens, and detect
     { metrics: { fileSizeBytes: 90 * 1024, lastContextTokens: 48000, lastCacheHitRate: 0.10 } }
   );
   assert.equal(cacheDropRepeat.userMarkdown, null);
+
+  // Suggests compact/ultra when running full in heavy session
+  const withModeHint = evaluateWatchdog(
+    { transcriptPath: 't.jsonl', invocationNum: 12 },
+    { lastTier: 0 },
+    () => 600 * 1024,
+    { activeIntensity: 'full' }
+  );
+  assert.ok(withModeHint.userMarkdown && withModeHint.userMarkdown.includes('`compact`'));
+});
+
+test('compressMarkdownLocal compresses prose offline while preserving frontmatter, code blocks, and links', () => {
+  const src = [
+    '---',
+    'name: sample',
+    'description: Keep frontmatter verbatim.',
+    '---',
+    '',
+    '# Title',
+    '',
+    'In order to really utilize the `myFunc` helper, you should basically read [docs](https://example.com/a/the/doc).',
+    '',
+    '```js',
+    'const a = "the really basically untouched code";',
+    '```',
+    '',
+    '- Make sure to check `./the/path/file.md` con el fin de evitar errores.'
+  ].join('\n');
+
+  const res = compressMarkdownLocal(src);
+  assert.ok(res.compressed.includes('description: Keep frontmatter verbatim.'));
+  assert.ok(res.compressed.includes('const a = "the really basically untouched code";'));
+  assert.ok(res.compressed.includes('[docs](https://example.com/a/the/doc)'));
+  assert.ok(res.compressed.includes('`myFunc`'));
+  assert.ok(res.compressed.includes('`./the/path/file.md`'));
+  assert.ok(res.compressedBytes < res.originalBytes);
+  assert.ok(res.savedPct > 0);
+
+  assert.equal(isSensitiveCompressPath('/repo/.env.local'), true);
+  assert.equal(isSensitiveCompressPath('/home/u/.ssh/id_rsa'), true);
+  assert.equal(isSensitiveCompressPath('/repo/README.md'), false);
+});
+
+test('compressSkillFrontmatter trims YAML description only and preserves skill body', () => {
+  const skill = [
+    '---',
+    'name: verbose-skill',
+    'description: >',
+    '  In order to basically really help you should always utilize the tool',
+    '  in addition to checking `config.json` con el objetivo de ahorrar tokens.',
+    '---',
+    '',
+    '# Body stays untouched',
+    'The body should stay verbatim.'
+  ].join('\n');
+
+  const res = compressSkillFrontmatter(skill);
+  assert.ok(res.savedTokens > 0);
+  assert.ok(res.updated.includes('name: verbose-skill'));
+  assert.ok(res.updated.includes('`config.json`'));
+  assert.ok(res.updated.includes('The body should stay verbatim.'));
+});
+
+test('aggregateRecentSessions sums multi-session telemetry over recent brain logs', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'caveman-agg-'));
+  try {
+    for (const [id, inTok, cacheTok, outTok] of [['s1', 10000, 90000, 1000], ['s2', 20000, 180000, 2000]]) {
+      const logsDir = path.join(tmp, id, '.system_generated', 'logs');
+      fs.mkdirSync(logsDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(logsDir, 'transcript.jsonl'),
+        JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: inTok, cache_read_tokens: cacheTok, output_tokens: outTok }) + '\n'
+      );
+    }
+    const agg = aggregateRecentSessions(tmp, 7, 10);
+    assert.equal(agg.sessionsCount, 2);
+    assert.equal(agg.totalTurns, 2);
+    assert.equal(agg.outputTokens, 3000);
+    assert.equal(agg.heavySessions, 1);
+    assert.ok(Math.abs(agg.cacheHitRate - 0.9) < 0.001);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test('auditAntigravityOverhead detects heavy rules, duplicate skills, and slow Python hooks', () => {

@@ -9,6 +9,7 @@
 - **Data/Log Dump Quota Guard**: Blocks unranged reads of large data dumps (`.log`, `.sql`, `.csv`, `.json`, `.jsonl`, `.xml`, `.svg`, `.har` > `100 KB` default, configurable via `antigravityCaveman.quotaGuard.maxDataDumpKB`) without affecting normal code files.
 - **Lower Fixed Token Overhead**: Slimmed YAML `description` frontmatter across all 7 bundled skills (~40-50% smaller per-turn progressive disclosure footprint), added compact subagent return rule to `AGENTS.md`, and modernized `cavecrew`, `caveman-stats`, `caveman-compress`, and `caveman-help` for native Antigravity.
 - **Expanded Overhead Auditor & Faster Log Lookup**: `Audit Token Overhead` now reports per-turn skill frontmatter tokens, enabled MCP server count, and recent session Cache Hit health; `findLatestSessionLog()` uses fast O(N) Antigravity `brain/` scanning preferring compact `transcript.jsonl`.
+- **Pure-Node Offline Compressor & Skill Description Trimmer**: Ported deterministic `--local` markdown compression directly into `lib/core.js` (<5 ms, 0 tokens, zero Python dependency), added `✂️ Caveman: Trim Verbose Skill Descriptions` command with automatic out-of-tree backups, added 7-day cumulative telemetry to `Caveman Stats`, and added smart `compact`/`ultra` mode hints to Context Watchdog warnings.
 
 ## 2.1.0
 

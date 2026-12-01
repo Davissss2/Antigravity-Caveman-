@@ -15,8 +15,12 @@ const {
   removeCavemanBlock,
   parseIntensity,
   isCompressibleFile,
+  isSensitiveCompressPath,
+  compressMarkdownLocal,
+  compressSkillFrontmatter,
   parseSessionLog,
   readTailSessionMetrics,
+  aggregateRecentSessions,
   estimateSavings,
   auditAntigravityOverhead,
   formatSessionBadge
@@ -250,6 +254,7 @@ async function openMenu(bar, extensionPath) {
   items.push({ label: '🔍 Code Review', action: 'cmd', command: 'caveman.codeReview' });
   items.push({ label: '📊 Show Session Stats', action: 'cmd', command: 'caveman.showStats' });
   items.push({ label: '🩺 Audit Token Overhead', action: 'cmd', command: 'caveman.auditOverhead' });
+  items.push({ label: '✂️ Trim Verbose Skill Descriptions', action: 'cmd', command: 'caveman.trimSkillDescriptions' });
   items.push({ label: '🛡️ Install/Update Quota Guard Plugin', action: 'cmd', command: 'caveman.installPlugin' });
 
   const pick = await vscode.window.showQuickPick(items, {
@@ -330,6 +335,34 @@ function getWorkspacePath(uri) {
   return null;
 }
 
+function getLocalBackupPath(filePath) {
+  const base = process.platform === 'win32'
+    ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'caveman-compress', 'backups')
+    : path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'caveman-compress', 'backups');
+  const parentName = path.basename(path.dirname(filePath)) || 'root';
+  const stem = path.basename(filePath, path.extname(filePath));
+  return path.join(base, parentName, `${stem}.original.md`);
+}
+
+function runNodeLocalCompress(filePath) {
+  const raw = fs.readFileSync(filePath, 'utf-8');
+  const result = compressMarkdownLocal(raw);
+  if (result.compressed === raw) {
+    return { changed: false, savedPct: 0, backupPath: null };
+  }
+  const backupPath = getLocalBackupPath(filePath);
+  fs.mkdirSync(path.dirname(backupPath), { recursive: true });
+  fs.writeFileSync(backupPath, raw, 'utf-8');
+  fs.writeFileSync(filePath, result.compressed, 'utf-8');
+  return { changed: true, savedPct: result.savedPct, backupPath };
+}
+
+function hasClaudeBackend() {
+  if (process.env.ANTHROPIC_API_KEY) return true;
+  const check = cp.spawnSync('claude', ['--version'], { encoding: 'utf-8', timeout: 2500 });
+  return check.status === 0;
+}
+
 // ── Compress command ───────────────────────────────────────────────────────
 async function compressActiveFile(extensionPath) {
   const editor = vscode.window.activeTextEditor;
@@ -352,14 +385,39 @@ async function compressActiveFile(extensionPath) {
     return;
   }
 
+  if (isSensitiveCompressPath(filePath)) {
+    vscode.window.showErrorMessage('❌ Refused: sensitive/secret file path cannot be compressed.');
+    return;
+  }
+
   if (!isCompressibleFile(filePath)) {
     vscode.window.showErrorMessage('❌ File is not a compressible natural language file (.md, .txt, .typ, .tex) or is a backup.');
     return;
   }
 
+  const compressMode = getExtensionConfig().compressMode || 'auto';
+  const useNodeLocal = compressMode === 'local'
+    || (compressMode === 'auto' && (!hasClaudeBackend() || !findPythonCommand()));
+
+  if (useNodeLocal) {
+    try {
+      const res = runNodeLocalCompress(filePath);
+      if (!res.changed) {
+        vscode.window.showInformationMessage('🦖 File already compact — no changes needed.');
+      } else {
+        vscode.window.showInformationMessage(
+          `🦖 Compressed offline (0 tokens, -${res.savedPct}% bytes). Backup: ${res.backupPath}`
+        );
+      }
+    } catch (err) {
+      vscode.window.showErrorMessage(`❌ Local compression failed: ${err.message}`);
+    }
+    return;
+  }
+
   const python = findPythonCommand();
   if (!python) {
-    vscode.window.showErrorMessage('❌ Python 3 not found in PATH. Install Python 3 to use Compress Active File.');
+    vscode.window.showErrorMessage('❌ Python 3 not found in PATH for LLM mode. Switch antigravityCaveman.compress.mode to "local" for zero-dependency offline compression.');
     return;
   }
 
@@ -378,7 +436,7 @@ async function compressActiveFile(extensionPath) {
     cancellable: false
   }, async () => {
     return new Promise((resolve) => {
-      const modeFlag = `--${getExtensionConfig().compressMode || 'auto'}`;
+      const modeFlag = `--${compressMode}`;
       const child = cp.spawn(python.cmd, [...python.args, '-m', 'scripts', modeFlag, filePath], {
         cwd: skillPath,
         env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
@@ -651,9 +709,83 @@ function showStatsCommand(context) {
       channel.appendLine('----------------------------------------');
       channel.appendLine('Tip: Context >150k tokens. Run /compact or start a new chat to cut quadratic input burn.');
     }
+
+    // 7-day aggregate telemetry across Antigravity sessions
+    const brainDir = path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
+    const agg = aggregateRecentSessions(brainDir, 7, 50);
+    if (agg.sessionsCount > 0) {
+      const aggCachePct = agg.totalInputTokens > 0 ? `${(agg.cacheHitRate * 100).toFixed(1)}%` : 'N/A';
+      channel.appendLine('----------------------------------------');
+      channel.appendLine(`Last 7 days (${agg.sessionsCount} sessions, ${agg.totalTurns} turns):`);
+      channel.appendLine(`  Avg cache hit:    ${aggCachePct} (${agg.heavySessions} heavy >150k)`);
+      channel.appendLine(`  Total output:     ${agg.outputTokens.toLocaleString()} tokens`);
+      if (activeMode !== 'off' && agg.outputTokens > 0) {
+        const aggSavings = estimateSavings(agg.outputTokens, activeMode);
+        channel.appendLine(`  Est. saved (7d):  ~${aggSavings.estSaved.toLocaleString()} output tokens`);
+      }
+    }
     channel.appendLine('========================================');
   } catch (err) {
     channel.appendLine(`❌ Error reading stats: ${err.message}`);
+  }
+}
+
+async function trimSkillDescriptionsCommand() {
+  const report = auditAntigravityOverhead({
+    configDir: GLOBAL_CONFIG_DIR,
+    agentsSkillsDir: path.join(os.homedir(), '.agents', 'skills'),
+    workspacePath: getWorkspacePath()
+  });
+
+  const verbose = report.skills.filter((s) => s.estTokens >= 100);
+  if (verbose.length === 0) {
+    vscode.window.showInformationMessage('🦖 All installed skill descriptions are already compact (<100 tok/turn).');
+    return;
+  }
+
+  const picks = await vscode.window.showQuickPick(
+    verbose.map((s) => ({
+      label: s.name,
+      description: `~${s.estTokens} tok/turn`,
+      detail: s.filePath,
+      picked: s.estTokens >= 120,
+      skill: s
+    })),
+    {
+      canPickMany: true,
+      title: '✂️ Trim Verbose Skill Descriptions (YAML frontmatter only)',
+      placeHolder: 'Select skills to compress offline (backups saved automatically)'
+    }
+  );
+  if (!picks || picks.length === 0) return;
+
+  let trimmedCount = 0;
+  let totalSaved = 0;
+
+  for (const item of picks) {
+    try {
+      const fp = item.skill.filePath;
+      const raw = fs.readFileSync(fp, 'utf-8');
+      const res = compressSkillFrontmatter(raw);
+      if (res.savedTokens > 0 && res.updated !== raw) {
+        const backupPath = getLocalBackupPath(fp);
+        fs.mkdirSync(path.dirname(backupPath), { recursive: true });
+        fs.writeFileSync(backupPath, raw, 'utf-8');
+        fs.writeFileSync(fp, res.updated, 'utf-8');
+        trimmedCount++;
+        totalSaved += res.savedTokens;
+      }
+    } catch (_) {
+      // Skip unwritable skill files
+    }
+  }
+
+  if (trimmedCount === 0) {
+    vscode.window.showInformationMessage('🦖 Selected skill descriptions were already dense — no tokens saved.');
+  } else {
+    vscode.window.showInformationMessage(
+      `✂️ Trimmed ${trimmedCount} skill(s): saved ~${totalSaved} tokens/turn (~${totalSaved * 20} tokens per 20-turn chat).`
+    );
   }
 }
 
@@ -807,6 +939,10 @@ function activate(context) {
 
   context.subscriptions.push(
     vscode.commands.registerCommand('caveman.auditOverhead', () => auditOverheadCommand(context))
+  );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('caveman.trimSkillDescriptions', trimSkillDescriptionsCommand)
   );
 
   context.subscriptions.push(
