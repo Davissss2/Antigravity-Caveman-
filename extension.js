@@ -19,10 +19,12 @@ const {
   compressMarkdownLocal,
   compressSkillFrontmatter,
   parseSessionLog,
+  analyzeSessionCacheDrops,
   readTailSessionMetrics,
   aggregateRecentSessions,
   estimateSavings,
   auditAntigravityOverhead,
+  isSessionCacheCold,
   formatSessionBadge,
   getSessionHealthLevel,
   DIFF_EXCLUDE_PATHSPECS,
@@ -227,22 +229,30 @@ function updateStatusBar(bar) {
   let sessionSuffix = '';
   let health = 'normal';
   let detailLine = '';
+  let isCold = false;
   if (extCfg.showSessionSize) {
     try {
       const latest = findLatestSessionLog();
       if (latest) {
         const tail = readTailSessionMetrics(latest);
         if (tail) {
-          sessionSuffix = formatSessionBadge(tail.fileSizeBytes, tail.lastContextTokens, tail.lastCacheHitRate);
+          isCold = isSessionCacheCold(tail.lastTimestampMs, tail.lastContextTokens);
+          sessionSuffix = formatSessionBadge(tail.fileSizeBytes, tail.lastContextTokens, tail.lastCacheHitRate, isCold);
           health = getSessionHealthLevel(tail.lastContextTokens, tail.lastCacheHitRate, {
             tier1Tokens: Math.round((extCfg.watchdogTier1KB / 4.5) * 1000),
             tier2Tokens: Math.round((extCfg.watchdogTier2KB / 4.5) * 1000)
           });
+          if (isCold && health === 'normal') {
+            health = tail.lastContextTokens >= 150000 ? 'critical' : 'warning';
+          }
           if (tail.lastContextTokens > 0) {
             const cacheStr = typeof tail.lastCacheHitRate === 'number'
               ? ` | Cache hit: ${Math.round(tail.lastCacheHitRate * 100)}%`
               : '';
-            detailLine = `\nContext: ~${Math.round(tail.lastContextTokens / 1000)}k tokens${cacheStr}`;
+            const coldStr = isCold
+              ? ` | Cache COLD (idle >=4m — prefer fresh chat or /compact)`
+              : '';
+            detailLine = `\nContext: ~${Math.round(tail.lastContextTokens / 1000)}k tokens${cacheStr}${coldStr}`;
           }
         }
       }
@@ -778,6 +788,25 @@ function showStatsCommand(context) {
     } else if (stats.lastContextTokens >= 150000) {
       channel.appendLine('----------------------------------------');
       channel.appendLine('Tip: Context >150k tokens. Run /compact or start a new chat to cut quadratic input burn.');
+    }
+
+    const drops = analyzeSessionCacheDrops(raw);
+    if (drops.dropCount > 0) {
+      const labels = {
+        idleTtl: 'Idle TTL (>3m)',
+        modelSwitch: 'Model switch',
+        mediaImage: 'Image/media',
+        asyncSystem: 'Async/system msg',
+        compaction: 'Compaction/shrink',
+        other: 'Other prefix shift'
+      };
+      channel.appendLine('----------------------------------------');
+      channel.appendLine(`Cache drop forensics (${drops.dropCount} drops, ~${drops.totalDropUncachedTokens.toLocaleString()} uncached tok):`);
+      for (const [k, v] of Object.entries(drops.causes)) {
+        if (v.count > 0) {
+          channel.appendLine(`  - ${labels[k]}: ${v.count}x (~${v.uncachedTokens.toLocaleString()} uncached tok)`);
+        }
+      }
     }
 
     // 7-day aggregate telemetry across Antigravity sessions

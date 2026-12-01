@@ -21,6 +21,7 @@ const {
   compressMarkdownLocal,
   compressSkillFrontmatter,
   parseSessionLog,
+  analyzeSessionCacheDrops,
   readTailSessionMetrics,
   aggregateRecentSessions,
   estimateSavings,
@@ -29,6 +30,7 @@ const {
   auditAntigravityOverhead,
   DEFAULT_PLUGIN_CONFIG,
   loadPluginConfig,
+  isSessionCacheCold,
   formatSessionBadge,
   getSessionHealthLevel,
   DIFF_EXCLUDE_PATHSPECS,
@@ -237,11 +239,45 @@ test('loadPluginConfig merges valid config.json and falls back cleanly on missin
   }
 });
 
-test('formatSessionBadge prefers exact context tokens + cache hit and falls back to file size', () => {
+test('formatSessionBadge prefers exact context tokens + cache hit/cold and falls back to file size', () => {
   assert.equal(formatSessionBadge(10 * 1024), '');
   assert.equal(formatSessionBadge(450 * 1024), ' · ~100k');
   assert.equal(formatSessionBadge(10 * 1024, 48200), ' · ~48k');
   assert.equal(formatSessionBadge(10 * 1024, 48200, 0.942), ' · ~48k · 94%');
+  assert.equal(formatSessionBadge(10 * 1024, 180000, 0.94, true), ' · ~180k · cold');
+});
+
+test('isSessionCacheCold and analyzeSessionCacheDrops detect idle TTL and model switches', () => {
+  const now = Date.parse('2026-12-01T08:10:00Z');
+  assert.equal(isSessionCacheCold(Date.parse('2026-12-01T08:08:00Z'), 150000, { nowMs: now }), false);
+  assert.equal(isSessionCacheCold(Date.parse('2026-12-01T08:04:00Z'), 40000, { nowMs: now }), false);
+  assert.equal(isSessionCacheCold(Date.parse('2026-12-01T08:04:00Z'), 150000, { nowMs: now }), true);
+
+  const log = [
+    JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: '2026-12-01T08:00:00Z', model: 'm1', input_tokens: 20000, cache_read_tokens: 0, output_tokens: 200 }),
+    JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: '2026-12-01T08:00:15Z', model: 'm1', input_tokens: 2000, cache_read_tokens: 20000, output_tokens: 200 }),
+    JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: '2026-12-01T08:06:00Z', model: 'm1', input_tokens: 25000, cache_read_tokens: 0, output_tokens: 200 }),
+    JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: '2026-12-01T08:06:10Z', model: 'm2', input_tokens: 26000, cache_read_tokens: 0, output_tokens: 200 })
+  ].join('\n');
+
+  const drops = analyzeSessionCacheDrops(log);
+  assert.equal(drops.dropCount, 2);
+  assert.equal(drops.causes.idleTtl.count, 1);
+  assert.equal(drops.causes.idleTtl.uncachedTokens, 25000);
+  assert.equal(drops.causes.modelSwitch.count, 1);
+  assert.equal(drops.causes.modelSwitch.uncachedTokens, 26000);
+
+  const coldWatch = evaluateWatchdog(
+    { transcriptPath: 't.jsonl', invocationNum: 5 },
+    { lastTier: 0 },
+    () => 200 * 1024,
+    {
+      nowMs: now,
+      metrics: { fileSizeBytes: 200 * 1024, lastContextTokens: 100000, lastCacheHitRate: 0.90, lastTimestampMs: Date.parse('2026-12-01T08:04:00Z') }
+    }
+  );
+  assert.ok(coldWatch.userMarkdown && coldWatch.userMarkdown.includes('Idle Cache Alert'));
+  assert.equal(coldWatch.nextState.coldCacheWarned, true);
 });
 
 test('getSessionHealthLevel flags warning on high context and critical on tier2 or low cache hit', () => {

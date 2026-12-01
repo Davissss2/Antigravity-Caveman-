@@ -91,6 +91,7 @@ async function main() {
     && (
       result.nextState.lastTier !== prevState.lastTier
       || Boolean(result.nextState.cacheDropWarned) !== Boolean(prevState.cacheDropWarned)
+      || Boolean(result.nextState.coldCacheWarned) !== Boolean(prevState.coldCacheWarned)
     )
   ) {
     writeState(stateFile, result.nextState);

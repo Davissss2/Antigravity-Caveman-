@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.4.0
+
+- **Idle Prompt-Cache TTL Detector (`isSessionCacheCold`)**: Status Bar now flags heavy idle sessions (`>=80k` context idle `>=4 min`) as `· ~XXk · cold` BEFORE you send the next prompt, and Context Watchdog emits a one-shot zero-token alert when resuming a cold heavy thread so you can `/compact` or start a fresh chat instead of paying 100% uncached input.
+- **Cache-Drop Forensics in `Caveman Stats` (`analyzeSessionCacheDrops`)**: Diagnoses every session cache drop (`hit <70%`) by root cause (`Idle TTL >3m`, `Model switch`, `Image/media`, `Async/system msg`, `Compaction/shrink`) with exact uncached token burn per cause.
+- **Empirical Quota & Cache Guide in README**: Documented real Antigravity transcript telemetry (25 sessions / 3,203 turns), honest total quota savings ranges (20–35% output-only, 45–70% full stack), and the 5-Rule Prompt Cache Playbook.
+
 ## 2.3.0
 
 - **Auto-Sync Bundled Skills & Rules on Upgrade**: `autoSyncInstalledPlugin()` now refreshes `~/.gemini/config/skills/` and active `AGENTS.md` micro-rules whenever the extension upgrades, preventing stale skill definitions after `.vsix` updates.
