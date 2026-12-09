@@ -4,15 +4,15 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const { evaluateWatchdog, pruneStaleWatchdogStates } = require('../lib/watchdog');
+const { evaluateModeSync, parseIntensity } = require('../lib/modes');
+const { loadPluginConfig, normalizeColdCacheAction } = require('../lib/config');
 const {
-  evaluateWatchdog,
-  loadPluginConfig,
-  normalizeColdCacheAction,
   readTailSessionMetrics,
-  parseIntensity,
+  readTailText,
   buildFreshChatHandoff,
   createHandoffConversation
-} = require('../lib/core');
+} = require('../lib/transcript');
 
 function readStdin() {
   return new Promise((resolve) => {
@@ -31,16 +31,16 @@ function getStateFile(conversationId) {
 
 function readState(stateFile) {
   try {
-    if (fs.existsSync(stateFile)) return JSON.parse(fs.readFileSync(stateFile, 'utf-8'));
+    if (fs.existsSync(stateFile)) return { exists: true, state: JSON.parse(fs.readFileSync(stateFile, 'utf-8')) };
   } catch (_) {
     // Ignore stale state
   }
-  return { lastTier: 0 };
+  return { exists: false, state: { lastTier: 0 } };
 }
 
 function writeState(stateFile, state) {
   try {
-    fs.writeFileSync(stateFile, JSON.stringify(state), 'utf-8');
+    fs.writeFileSync(stateFile, JSON.stringify(state), { encoding: 'utf-8', mode: 0o600 });
   } catch (_) {
     // Ignore write failure
   }
@@ -49,15 +49,76 @@ function writeState(stateFile, state) {
 function writeBrakeSignal(signalPath, data) {
   try {
     fs.mkdirSync(path.dirname(signalPath), { recursive: true });
-    fs.writeFileSync(signalPath, JSON.stringify(data), 'utf-8');
+    fs.writeFileSync(signalPath, JSON.stringify(data), { encoding: 'utf-8', mode: 0o600 });
   } catch (_) {
     // Ignore signal write errors
   }
 }
 
+function readActiveIntensity() {
+  const candidates = process.env.CAVEMAN_AGENTS_PATH
+    ? [process.env.CAVEMAN_AGENTS_PATH]
+    : [
+        path.join(os.homedir(), '.gemini', 'config', 'AGENTS.md'),
+        path.join(os.homedir(), '.gemini', 'GEMINI.md')
+      ];
+
+  for (const filePath of candidates) {
+    try {
+      if (!fs.existsSync(filePath)) continue;
+      const content = fs.readFileSync(filePath, 'utf-8');
+      const parsed = parseIntensity(content);
+      if (parsed) {
+        const mtimeMs = fs.statSync(filePath).mtimeMs || 0;
+        return { activeIntensity: parsed, agentsMtimeMs: mtimeMs };
+      }
+    } catch (_) {
+      // Ignore unreadable rule file
+    }
+  }
+  return { activeIntensity: null, agentsMtimeMs: 0 };
+}
+
+function readSessionStartMs(transcriptPath) {
+  if (!transcriptPath) return 0;
+  let fd = null;
+  try {
+    const stat = fs.statSync(transcriptPath);
+    if (stat.size <= 0) return stat.birthtimeMs || 0;
+    const readSize = Math.min(stat.size, 4096);
+    const buf = Buffer.alloc(readSize);
+    fd = fs.openSync(transcriptPath, 'r');
+    fs.readSync(fd, buf, 0, readSize, 0);
+    const head = buf.toString('utf-8');
+    for (const line of head.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      try {
+        const entry = JSON.parse(line);
+        const rawTs = entry.created_at || entry.timestamp;
+        if (rawTs) {
+          const parsed = Date.parse(rawTs);
+          if (Number.isFinite(parsed) && parsed > 0) return parsed;
+        }
+      } catch (_) {
+        // Skip malformed header lines
+      }
+    }
+    return stat.birthtimeMs || 0;
+  } catch (_) {
+    return 0;
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch (_) { /* ignore */ }
+    }
+  }
+}
+
 async function main() {
   const cfg = loadPluginConfig(path.join(__dirname, '..', 'config.json'));
-  if (process.env.CAVEMAN_WATCHDOG === '0' || !cfg.watchdogEnabled) {
+  const watchdogEnabled = process.env.CAVEMAN_WATCHDOG !== '0' && cfg.watchdogEnabled;
+  const modeSyncEnabled = process.env.CAVEMAN_MODE_SYNC !== '0';
+
+  if (!watchdogEnabled && !modeSyncEnabled) {
     process.stdout.write('{}');
     return;
   }
@@ -77,26 +138,53 @@ async function main() {
   }
 
   const stateFile = getStateFile(payload.conversationId || payload.transcriptPath);
-  const prevState = readState(stateFile);
-  const tailMetrics = payload.transcriptPath ? readTailSessionMetrics(payload.transcriptPath) : null;
-  let activeIntensity = null;
-  try {
-    const agentsPath = path.join(os.homedir(), '.gemini', 'config', 'AGENTS.md');
-    if (fs.existsSync(agentsPath)) {
-      activeIntensity = parseIntensity(fs.readFileSync(agentsPath, 'utf-8'));
-    }
-  } catch (_) {
-    // Ignore unreadable AGENTS.md
+  const { exists: stateExisted, state: prevState } = readState(stateFile);
+  if (!stateExisted) {
+    // Prune orphaned watchdog temp files (>7d) once per new conversation
+    pruneStaleWatchdogStates(os.tmpdir());
   }
+
+  const { activeIntensity, agentsMtimeMs } = readActiveIntensity();
+
+  const modeSync = modeSyncEnabled
+    ? evaluateModeSync(prevState, activeIntensity, {
+        invocationNum: payload.invocationNum,
+        agentsMtimeMs,
+        sessionStartMs: prevState.lastIntensity ? 0 : readSessionStartMs(payload.transcriptPath)
+      })
+    : { changed: false, systemMessage: null, userMarkdown: null, nextIntensity: prevState.lastIntensity, nextAgentsMtimeMs: agentsMtimeMs };
+
+  const injectSteps = [];
+  if (modeSync.changed && modeSync.systemMessage) {
+    injectSteps.push({
+      systemMessage: {
+        systemMessage: modeSync.systemMessage,
+        metadata: modeSync.userMarkdown ? { user_markdown: modeSync.userMarkdown } : {}
+      }
+    });
+  }
+
+  if (!watchdogEnabled) {
+    if (modeSync.nextIntensity !== prevState.lastIntensity || Number(modeSync.nextAgentsMtimeMs || 0) !== Number(prevState.agentsMtimeMs || 0)) {
+      writeState(stateFile, {
+        ...prevState,
+        lastIntensity: modeSync.nextIntensity,
+        agentsMtimeMs: modeSync.nextAgentsMtimeMs
+      });
+    }
+    process.stdout.write(injectSteps.length ? JSON.stringify({ injectSteps }) : '{}');
+    return;
+  }
+
+  const tailMetrics = payload.transcriptPath ? readTailSessionMetrics(payload.transcriptPath) : null;
 
   let coldCacheAction = normalizeColdCacheAction(
     process.env.CAVEMAN_COLD_CACHE_ACTION || cfg.coldCacheAction,
-    cfg.coldBrakeEnabled
+    cfg.coldBrakeEnabled,
+    cfg.autoHandoffEnabled
   );
   if (process.env.CAVEMAN_COLD_BRAKE === '0') {
     coldCacheAction = 'off';
-  } else if (coldCacheAction === 'ask' && cfg.autoHandoffEnabled) {
-    coldCacheAction = 'auto-new-chat';
   }
   const coldBrakeMinTokens = Number(process.env.CAVEMAN_COLD_BRAKE_MIN_TOKENS)
     || Number(cfg.coldBrakeMinTokens)
@@ -118,16 +206,28 @@ async function main() {
     coldBrakeMinTokens
   });
 
+  // When Cold-Cache Brake terminates the turn, modeSync injectSteps are not delivered to the model;
+  // preserve prevState.lastIntensity so the mode switch is injected on the next effective turn.
+  const persistedIntensity = (result.terminate && modeSync.changed)
+    ? prevState.lastIntensity
+    : modeSync.nextIntensity;
+
+  const mergedState = {
+    ...(result.nextState || prevState),
+    lastIntensity: persistedIntensity,
+    agentsMtimeMs: modeSync.nextAgentsMtimeMs
+  };
+
   if (
-    result.nextState
-    && (
-      result.nextState.lastTier !== prevState.lastTier
-      || Boolean(result.nextState.cacheDropWarned) !== Boolean(prevState.cacheDropWarned)
-      || Boolean(result.nextState.coldCacheWarned) !== Boolean(prevState.coldCacheWarned)
-      || Number(result.nextState.coldBrakeLastTs || 0) !== Number(prevState.coldBrakeLastTs || 0)
-    )
+    mergedState.lastTier !== prevState.lastTier
+    || Boolean(mergedState.cacheDropWarned) !== Boolean(prevState.cacheDropWarned)
+    || Boolean(mergedState.coldCacheWarned) !== Boolean(prevState.coldCacheWarned)
+    || Number(mergedState.coldBrakeLastTs || 0) !== Number(prevState.coldBrakeLastTs || 0)
+    || Number(mergedState.lastContextTokens || 0) !== Number(prevState.lastContextTokens || 0)
+    || mergedState.lastIntensity !== prevState.lastIntensity
+    || Number(mergedState.agentsMtimeMs || 0) !== Number(prevState.agentsMtimeMs || 0)
   ) {
-    writeState(stateFile, result.nextState);
+    writeState(stateFile, mergedState);
   }
 
   if (result.terminate && result.errorMessage) {
@@ -135,8 +235,9 @@ async function main() {
     let createdId = null;
     if (coldCacheAction === 'auto-new-chat' && payload.transcriptPath && fs.existsSync(payload.transcriptPath)) {
       try {
-        const rawLog = fs.readFileSync(payload.transcriptPath, 'utf-8');
-        const handoff = buildFreshChatHandoff(rawLog, {
+        // Read only the tail (<=512 KB) to stay well within the 5s hook timeout on huge logs
+        const tailLog = readTailText(payload.transcriptPath, 512 * 1024);
+        const handoff = buildFreshChatHandoff(tailLog, {
           pendingPrompt: payload.lastUserInput || ''
         });
         createdId = await createHandoffConversation(handoff.text);
@@ -148,7 +249,8 @@ async function main() {
       }
     }
 
-    // Signal the VS Code extension to display interactive prompt or auto-copy handoff (0 polling)
+    // Signal the VS Code extension to display interactive prompt or auto-copy handoff (0 polling).
+    // Omit csrfToken from disk whenever auto-handoff already succeeded.
     const signalPath = process.env.CAVEMAN_BRAKE_SIGNAL_PATH
       || path.join(__dirname, '..', 'cold-brake-signal.json');
     const idleMin = tailMetrics && tailMetrics.lastTimestampMs
@@ -164,9 +266,9 @@ async function main() {
       idleMin,
       pendingPrompt: payload.lastUserInput || '',
       autoCreatedId: createdId,
-      lsAddress: process.env.ANTIGRAVITY_LS_ADDRESS || '',
-      csrfToken: process.env.ANTIGRAVITY_CSRF_TOKEN || '',
-      projectId: process.env.ANTIGRAVITY_PROJECT_ID || ''
+      lsAddress: createdId ? '' : (process.env.ANTIGRAVITY_LS_ADDRESS || ''),
+      csrfToken: createdId ? '' : (process.env.ANTIGRAVITY_CSRF_TOKEN || ''),
+      projectId: createdId ? '' : (process.env.ANTIGRAVITY_PROJECT_ID || '')
     });
 
     process.stdout.write(JSON.stringify({
@@ -183,18 +285,18 @@ async function main() {
   }
 
   if (result.userMarkdown) {
-    process.stdout.write(JSON.stringify({
-      injectSteps: [
-        {
-          systemMessage: {
-            systemMessage: '',
-            metadata: {
-              user_markdown: result.userMarkdown
-            }
-          }
+    injectSteps.push({
+      systemMessage: {
+        systemMessage: '',
+        metadata: {
+          user_markdown: result.userMarkdown
         }
-      ]
-    }));
+      }
+    });
+  }
+
+  if (injectSteps.length > 0) {
+    process.stdout.write(JSON.stringify({ injectSteps }));
     return;
   }
 

@@ -11,23 +11,41 @@ const {
   CAVEMAN_START,
   CAVEMAN_END,
   INTENSITIES,
+  INTENSITY_PROFILES,
   SAVINGS_RATIOS,
   buildCavemanBlock,
+  buildModeSwitchDirective,
+  evaluateModeSync,
   upsertCavemanBlock,
   removeCavemanBlock,
   parseIntensity,
   isCompressibleFile,
   isSensitiveCompressPath,
+  compressProseSegment,
   compressMarkdownLocal,
+  validateCompressedMarkdown,
   compressSkillFrontmatter,
+  parseAndAnalyzeSessionLog,
   parseSessionLog,
   analyzeSessionCacheDrops,
   readTailSessionMetrics,
+  readTailText,
   aggregateRecentSessions,
+  aggregateRecentSessionsAsync,
+  parseLsEndpoint,
   buildFreshChatHandoff,
   estimateSavings,
+  resolvePricingProfile,
+  estimateCostMetrics,
+  formatUsd,
+  formatCompactTokens,
+  buildSavingsCardMarkdown,
+  buildDashboardHtml,
+  buildDailyChartSvg,
+  isImageFilePath,
   checkReadFileQuota,
   evaluateWatchdog,
+  pruneStaleWatchdogStates,
   auditAntigravityOverhead,
   DEFAULT_PLUGIN_CONFIG,
   loadPluginConfig,
@@ -606,4 +624,442 @@ test('auditAntigravityOverhead detects heavy rules, duplicate skills, and slow P
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('buildCavemanBlock generates distinct, contradiction-free per-mode instructions and examples', () => {
+  const lite = buildCavemanBlock('lite');
+  const full = buildCavemanBlock('full');
+  const compact = buildCavemanBlock('compact');
+  const ultra = buildCavemanBlock('ultra');
+  const nano = buildCavemanBlock('nano');
+  const wenyanFull = buildCavemanBlock('wenyan-full');
+
+  // Every mode has a concrete inline example and profile
+  for (const level of Object.keys(INTENSITIES)) {
+    const block = buildCavemanBlock(level);
+    assert.ok(INTENSITY_PROFILES[level], `missing profile for ${level}`);
+    assert.ok(block.includes('- Example: '), `missing Example for ${level}`);
+    assert.ok(block.includes('Style precedence:'), `missing Style precedence for ${level}`);
+  }
+
+  // No internal contradictions across modes
+  assert.ok(!lite.includes('[thing] [action]'), 'lite must not force caveman fragments');
+  assert.ok(full.includes('[thing] [action]'), 'full keeps classic caveman fragment format');
+  assert.ok(!compact.includes('[thing] [action]'), 'compact uses 1-line bullets instead of generic full format');
+  assert.ok(!ultra.includes('[thing] [action]'), 'ultra must not force verb-action sentence template');
+  assert.ok(!nano.includes('[thing] [action]'), 'nano must not force prose template');
+  assert.ok(!nano.includes("Preserve user's language"), 'nano must not contradict symbolic-only rule');
+  assert.ok(wenyanFull.includes('OVERRIDE user language'), 'wenyan-full must override user language');
+  assert.ok(!wenyanFull.includes("Preserve user's language"), 'wenyan-full must not preserve non-Chinese prose');
+});
+
+test('evaluateModeSync emits one-shot directive only when intensity changes or toggles mid-session', () => {
+  // Turn 1 fresh session: record intensity silently (0 tokens)
+  const t1 = evaluateModeSync({ lastTier: 0 }, 'compact', { invocationNum: 1, agentsMtimeMs: 1000, sessionStartMs: 1000 });
+  assert.equal(t1.changed, false);
+  assert.equal(t1.systemMessage, null);
+  assert.equal(t1.nextIntensity, 'compact');
+
+  // Turn 2 unchanged: still silent (0 tokens)
+  const t2 = evaluateModeSync({ lastTier: 0, lastIntensity: 'compact' }, 'compact', { invocationNum: 2 });
+  assert.equal(t2.changed, false);
+  assert.equal(t2.systemMessage, null);
+
+  // Turn 3 switched compact -> wenyan-full: emits override directive
+  const t3 = evaluateModeSync({ lastTier: 0, lastIntensity: 'compact' }, 'wenyan-full', { invocationNum: 3 });
+  assert.equal(t3.changed, true);
+  assert.ok(t3.systemMessage.includes('wenyan-full'));
+  assert.ok(t3.systemMessage.includes('OVERRIDE'));
+  assert.ok(t3.userMarkdown.includes('compact'));
+  assert.ok(t3.userMarkdown.includes('wenyan-full'));
+  assert.equal(t3.nextIntensity, 'wenyan-full');
+
+  // Turn 4 deactivated mid-session (wenyan-full -> off): restores normal prose
+  const t4 = evaluateModeSync({ lastTier: 0, lastIntensity: 'wenyan-full' }, null, { invocationNum: 4 });
+  assert.equal(t4.changed, true);
+  assert.ok(t4.systemMessage.includes('DEACTIVATED'));
+  assert.ok(t4.userMarkdown.includes('deactivated'));
+  assert.equal(t4.nextIntensity, 'off');
+
+  // Turn 5 re-activated mid-session (off -> nano)
+  const t5 = evaluateModeSync({ lastTier: 0, lastIntensity: 'off' }, 'nano', { invocationNum: 5 });
+  assert.equal(t5.changed, true);
+  assert.ok(t5.systemMessage.includes('nano'));
+  assert.ok(t5.userMarkdown.includes('activated'));
+  assert.equal(t5.nextIntensity, 'nano');
+
+  // Existing session after upgrade (no lastIntensity yet) where AGENTS.md was edited after session start
+  const upgraded = evaluateModeSync({ lastTier: 0 }, 'ultra', {
+    invocationNum: 4,
+    agentsMtimeMs: 20000,
+    sessionStartMs: 10000
+  });
+  assert.equal(upgraded.changed, true);
+  assert.ok(upgraded.systemMessage.includes('ultra'));
+  assert.equal(upgraded.nextIntensity, 'ultra');
+});
+
+test('context-watchdog hook live-syncs mid-session intensity changes and stays silent when unchanged', () => {
+  const hookPath = path.join(__dirname, '..', 'hooks', 'context-watchdog.js');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'caveman-modesync-'));
+  const agentsPath = path.join(tmp, 'AGENTS.md');
+  const convId = `modesync-test-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+  function runHook(invocationNum) {
+    const res = cp.spawnSync(process.execPath, [hookPath], {
+      input: JSON.stringify({ conversationId: convId, invocationNum }),
+      encoding: 'utf-8',
+      env: { ...process.env, CAVEMAN_AGENTS_PATH: agentsPath, CAVEMAN_COLD_BRAKE: '0' }
+    });
+    assert.equal(res.status, 0, res.stderr);
+    return JSON.parse(res.stdout);
+  }
+
+  try {
+    fs.writeFileSync(agentsPath, buildCavemanBlock('compact'), 'utf-8');
+    // Turn 1: baseline recorded, 0 injected steps
+    assert.deepEqual(runHook(1), {});
+
+    // Turn 2: unchanged mode -> still 0 injected steps
+    assert.deepEqual(runHook(2), {});
+
+    // User switches to nano mid-chat
+    fs.writeFileSync(agentsPath, buildCavemanBlock('nano'), 'utf-8');
+    const switched = runHook(3);
+    assert.ok(Array.isArray(switched.injectSteps) && switched.injectSteps.length === 1);
+    assert.ok(switched.injectSteps[0].systemMessage.systemMessage.includes('`nano`'));
+    assert.ok(switched.injectSteps[0].systemMessage.metadata.user_markdown.includes('compact'));
+
+    // Turn 4: still nano -> 0 injected steps
+    assert.deepEqual(runHook(4), {});
+
+    // User deactivates Caveman mid-chat
+    fs.rmSync(agentsPath, { force: true });
+    const deactivated = runHook(5);
+    assert.ok(Array.isArray(deactivated.injectSteps) && deactivated.injectSteps.length === 1);
+    assert.ok(deactivated.injectSteps[0].systemMessage.systemMessage.includes('DEACTIVATED'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('compressProseSegment and compressMarkdownLocal preserve $ patterns, Spanish "a", CRLF, and validate structure', () => {
+  // $-pattern corruption regression ($&, $1, $$ inside protected spans)
+  const dollarLine = 'In order to use `$&` and `$1` with `$$var` at https://example.com/?q=$1&x=$& simply run it.';
+  const dollarOut = compressProseSegment(dollarLine);
+  assert.ok(dollarOut.includes('`$&`'), 'must preserve $& verbatim');
+  assert.ok(dollarOut.includes('`$1`'), 'must preserve $1 verbatim');
+  assert.ok(dollarOut.includes('`$$var`'), 'must preserve $$var verbatim');
+  assert.ok(dollarOut.includes('https://example.com/?q=$1&x=$&'), 'must preserve URL with $ patterns');
+
+  // Spanish preposition "a" must not be stripped
+  const es = 'Con el fin de ir a produccion y conectar a Redis sin embargo hay que revisar la tabla.';
+  const esOut = compressProseSegment(es);
+  assert.ok(esOut.includes('ir a produccion'), `Spanish "a" lost: ${esOut}`);
+  assert.ok(esOut.includes('conectar a Redis'), `Spanish "a" before Redis lost: ${esOut}`);
+  assert.ok(esOut.includes('pero'), 'Spanish phrase replacement should still run');
+
+  // English articles still stripped on English text
+  const en = 'In order to use a helper for the service, read an example.';
+  const enOut = compressProseSegment(en);
+  assert.equal(enOut, 'to use helper for service, read example.');
+
+  // CRLF preservation (no false dirty diff on Windows files)
+  const crlfDoc = '# Title\r\n\r\n```js\r\nconst x = 1;\r\n```\r\n';
+  const crlfRes = compressMarkdownLocal(crlfDoc);
+  assert.equal(crlfRes.compressed, crlfDoc);
+  assert.equal(crlfRes.valid, true);
+
+  // Structural validator detects broken heading/URL
+  assert.equal(validateCompressedMarkdown('# A\nhttps://a.test', '# A\nhttps://a.test').isValid, true);
+  assert.equal(validateCompressedMarkdown('# A\nhttps://a.test', '# B\nhttps://a.test').isValid, false);
+  assert.equal(validateCompressedMarkdown('# A\nhttps://a.test', '# A\n').isValid, false);
+});
+
+test('isSensitiveCompressPath blocks token/key/password filename patterns matching Python guard', () => {
+  assert.equal(isSensitiveCompressPath('/repo/prod_api_keys.md'), true);
+  assert.equal(isSensitiveCompressPath('/repo/aws-tokens.txt'), true);
+  assert.equal(isSensitiveCompressPath('/repo/db_password_notes.md'), true);
+  assert.equal(isSensitiveCompressPath('/repo/private-key-backup.md'), true);
+  assert.equal(isSensitiveCompressPath('/repo/architecture.md'), false);
+});
+
+test('readTailSessionMetrics expands tail window past >64KB tool output and readTailText slices cleanly', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'caveman-tail-expand-'));
+  try {
+    const logPath = path.join(tmp, 'transcript.jsonl');
+    const planner = JSON.stringify({
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-01T10:00:00Z',
+      input_tokens: 8000,
+      cache_read_tokens: 92000,
+      output_tokens: 350
+    });
+    const bigToolDump = JSON.stringify({ type: 'GENERIC', content: 'x'.repeat(90000) });
+    fs.writeFileSync(logPath, `${planner}\n${bigToolDump}\n`, 'utf-8');
+
+    const tail = readTailSessionMetrics(logPath, 65536);
+    assert.equal(tail.lastContextTokens, 100000);
+    assert.ok(Math.abs(tail.lastCacheHitRate - 0.92) < 0.001);
+
+    const sliced = readTailText(logPath, 100000);
+    assert.ok(sliced.includes('GENERIC'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('parseAndAnalyzeSessionLog matches single-pass stats and drops, and parseLsEndpoint handles http/https/IPv6', () => {
+  const log = [
+    JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: '2026-12-01T08:00:00Z', model: 'm1', input_tokens: 20000, cache_read_tokens: 0, output_tokens: 100 }),
+    JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: '2026-12-01T08:06:00Z', model: 'm2', input_tokens: 25000, cache_read_tokens: 0, output_tokens: 200 })
+  ].join('\n');
+
+  const combined = parseAndAnalyzeSessionLog(log);
+  assert.deepEqual(combined.stats, parseSessionLog(log));
+  assert.deepEqual(combined.drops, analyzeSessionCacheDrops(log));
+
+  assert.deepEqual(parseLsEndpoint('127.0.0.1:4321'), { protocol: 'http:', hostname: '127.0.0.1', port: 4321 });
+  assert.deepEqual(parseLsEndpoint('https://localhost:8443'), { protocol: 'https:', hostname: 'localhost', port: 8443 });
+  assert.deepEqual(parseLsEndpoint('[::1]:9000'), { protocol: 'http:', hostname: '::1', port: 9000 });
+  assert.equal(parseLsEndpoint(''), null);
+});
+
+test('evaluateWatchdog resets warnings after compaction and pruneStaleWatchdogStates removes old files', () => {
+  const tier2 = evaluateWatchdog(
+    { transcriptPath: 't.jsonl', invocationNum: 25 },
+    { lastTier: 0 },
+    () => 1200 * 1024,
+    { metrics: { fileSizeBytes: 1200 * 1024, lastContextTokens: 240000, lastCacheHitRate: 0.9 } }
+  );
+  assert.equal(tier2.nextState.lastTier, 2);
+
+  // After /compact drops context to 30k, monotonic flags reset
+  const afterCompact = evaluateWatchdog(
+    { transcriptPath: 't.jsonl', invocationNum: 26 },
+    tier2.nextState,
+    () => 1250 * 1024,
+    { metrics: { fileSizeBytes: 1250 * 1024, lastContextTokens: 30000, lastCacheHitRate: 0.9 } }
+  );
+  assert.equal(afterCompact.nextState.lastTier, 0);
+  assert.equal(afterCompact.userMarkdown, null);
+
+  // Growing back past tier1 fires warning again
+  const regrown = evaluateWatchdog(
+    { transcriptPath: 't.jsonl', invocationNum: 30 },
+    afterCompact.nextState,
+    () => 1400 * 1024,
+    { metrics: { fileSizeBytes: 1400 * 1024, lastContextTokens: 130000, lastCacheHitRate: 0.9 } }
+  );
+  assert.equal(regrown.nextState.lastTier, 1);
+  assert.ok(regrown.userMarkdown && regrown.userMarkdown.includes('/compact'));
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'caveman-prune-'));
+  try {
+    const oldFile = path.join(tmp, 'caveman-watchdog-old123.json');
+    const freshFile = path.join(tmp, 'caveman-watchdog-new123.json');
+    const otherFile = path.join(tmp, 'unrelated.json');
+    fs.writeFileSync(oldFile, '{}');
+    fs.writeFileSync(freshFile, '{}');
+    fs.writeFileSync(otherFile, '{}');
+    const tenDaysAgo = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(oldFile, tenDaysAgo, tenDaysAgo);
+
+    const removed = pruneStaleWatchdogStates(tmp, 7 * 24 * 60 * 60 * 1000);
+    assert.equal(removed, 1);
+    assert.equal(fs.existsSync(oldFile), false);
+    assert.equal(fs.existsSync(freshFile), true);
+    assert.equal(fs.existsSync(otherFile), true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('context-watchdog preserves modeSync across Cold-Cache Brake terminate until effective resend', () => {
+  const hookPath = path.join(__dirname, '..', 'hooks', 'context-watchdog.js');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'caveman-brake-sync-'));
+  try {
+    const agentsPath = path.join(tmp, 'AGENTS.md');
+    const logPath = path.join(tmp, 'transcript.jsonl');
+    const signalPath = path.join(tmp, 'cold-brake-signal.json');
+    const convId = `brake-sync-${Date.now()}`;
+
+    fs.writeFileSync(agentsPath, buildCavemanBlock('compact'), 'utf-8');
+    const freshTs = new Date(Date.now() - 30 * 1000).toISOString();
+    fs.writeFileSync(
+      logPath,
+      JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: freshTs, input_tokens: 10000, cache_read_tokens: 170000, output_tokens: 300 }) + '\n',
+      'utf-8'
+    );
+
+    const env = {
+      ...process.env,
+      CAVEMAN_AGENTS_PATH: agentsPath,
+      CAVEMAN_COLD_CACHE_ACTION: 'ask',
+      CAVEMAN_BRAKE_SIGNAL_PATH: signalPath
+    };
+
+    // Turn 1 establishes baseline compact
+    const r1 = cp.spawnSync(process.execPath, [hookPath], {
+      input: JSON.stringify({ conversationId: convId, transcriptPath: logPath, invocationNum: 1, lastUserInput: 'start' }),
+      env,
+      encoding: 'utf-8'
+    });
+    assert.equal(r1.status, 0);
+
+    // Session cools down AND user switches mode to ultra at the same time
+    const coldTs = new Date(Date.now() - 8 * 60 * 1000).toISOString();
+    fs.writeFileSync(
+      logPath,
+      JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: coldTs, input_tokens: 10000, cache_read_tokens: 170000, output_tokens: 300 }) + '\n',
+      'utf-8'
+    );
+    fs.writeFileSync(agentsPath, buildCavemanBlock('ultra'), 'utf-8');
+
+    // Turn 2 terminates with Cold-Cache Brake
+    const r2 = cp.spawnSync(process.execPath, [hookPath], {
+      input: JSON.stringify({ conversationId: convId, transcriptPath: logPath, invocationNum: 2, lastUserInput: 'continue' }),
+      env,
+      encoding: 'utf-8'
+    });
+    const out2 = JSON.parse(r2.stdout);
+    assert.equal(out2.terminationBehavior, 'terminate');
+
+    // Turn 3 resend MUST still deliver the ultra modeSync directive
+    const r3 = cp.spawnSync(process.execPath, [hookPath], {
+      input: JSON.stringify({ conversationId: convId, transcriptPath: logPath, invocationNum: 3, lastUserInput: 'continue' }),
+      env,
+      encoding: 'utf-8'
+    });
+    const out3 = JSON.parse(r3.stdout);
+    assert.notEqual(out3.terminationBehavior, 'terminate');
+    assert.ok(Array.isArray(out3.injectSteps) && out3.injectSteps.some((s) => s.systemMessage && s.systemMessage.systemMessage.includes('`ultra`')));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('isImageFilePath and aggregateRecentSessionsAsync match sync expectations', async () => {
+  assert.equal(isImageFilePath('/repo/shot.png'), true);
+  assert.equal(isImageFilePath('/repo/shot.WEBP'), true);
+  assert.equal(isImageFilePath('/repo/index.js'), false);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'caveman-agg-async-'));
+  try {
+    const logsDir = path.join(tmp, 's1', '.system_generated', 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(logsDir, 'transcript.jsonl'),
+      JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 15000, cache_read_tokens: 185000, output_tokens: 900 }) + '\n'
+    );
+    const syncAgg = aggregateRecentSessions(tmp, 7, 10);
+    const asyncAgg = await aggregateRecentSessionsAsync(tmp, 7, 10);
+    assert.deepEqual(asyncAgg, syncAgg);
+    assert.equal(asyncAgg.daily.length, 7);
+    assert.equal(asyncAgg.daily.reduce((s, d) => s + d.turns, 0), 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('checkReadFileQuota allows large images (>350 KB) in light sessions instead of asking for line bounds', () => {
+  const light = checkReadFileQuota(
+    { Path: '/repo/assets/hero-banner.jpg' },
+    () => 480 * 1024,
+    { contextTokens: 25000, imageGuardSessionBytes: 500 * 1024 }
+  );
+  assert.equal(light.decision, 'allow');
+
+  const heavy = checkReadFileQuota(
+    { Path: '/repo/assets/hero-banner.jpg' },
+    () => 480 * 1024,
+    { contextTokens: 150000, imageGuardSessionBytes: 500 * 1024 }
+  );
+  assert.equal(heavy.decision, 'deny');
+  assert.match(heavy.reason, /Prompt Cache/i);
+});
+
+test('estimateCostMetrics and buildSavingsCardMarkdown compute USD equivalents and shareable summary', () => {
+  const opus = resolvePricingProfile('claude-opus-4-6');
+  assert.equal(opus.id, 'claude-opus');
+  const pro = resolvePricingProfile('gemini-3-pro');
+  assert.equal(pro.id, 'gemini-pro');
+
+  const metrics = estimateCostMetrics({
+    inputTokens: 100000,
+    cacheReadTokens: 1000000,
+    outputTokens: 100000,
+    mode: 'compact',
+    model: 'claude-sonnet-4'
+  });
+  assert.ok(metrics.outputSavedTokens > 250000);
+  assert.ok(metrics.outputSavedUsd > 3.5);
+  assert.ok(metrics.cacheSavedUsd > 2.5);
+  assert.ok(metrics.totalSavedUsd > 6.0);
+  assert.equal(formatUsd(0), '$0.00');
+  assert.equal(formatUsd(0.004), '<$0.01');
+  assert.equal(formatCompactTokens(1500000), '1.50M');
+
+  const card = buildSavingsCardMarkdown({
+    mode: 'compact',
+    agg7d: {
+      sessionsCount: 12,
+      totalTurns: 340,
+      inputTokens: 100000,
+      cacheReadTokens: 1000000,
+      totalInputTokens: 1100000,
+      outputTokens: 100000,
+      cacheHitRate: 1000000 / 1100000
+    },
+    costMetrics: metrics
+  });
+  assert.match(card, /Antigravity Caveman/);
+  assert.match(card, /compact/);
+  assert.match(card, /90\.9%/);
+  assert.match(card, /github\.com\/Davissss2\/Antigravity-Caveman-/);
+});
+
+test('buildDashboardHtml renders strict CSP, escapes untrusted strings, and draws 7-day SVG', () => {
+  const daily = [
+    { date: '2026-12-03', sessions: 1, turns: 18, outputTokens: 12000, cacheHitRate: 0.92 },
+    { date: '2026-12-04', sessions: 2, turns: 42, outputTokens: 31000, cacheHitRate: 0.78 }
+  ];
+  const svg = buildDailyChartSvg(daily);
+  assert.match(svg, /<svg/);
+  assert.match(svg, /<polyline/);
+
+  const html = buildDashboardHtml({
+    version: '3.0.0',
+    activeMode: 'compact',
+    coldCacheAction: 'ask',
+    pluginInstalled: true,
+    sessionLabel: '<script>alert(1)</script>',
+    sessionStats: {
+      model: 'claude-sonnet-4',
+      turns: 20,
+      inputTokens: 40000,
+      cacheReadTokens: 500000,
+      totalInputTokens: 540000,
+      outputTokens: 15000,
+      lastContextTokens: 68000,
+      cacheHitRate: 500000 / 540000
+    },
+    drops: { dropCount: 0, totalDropUncachedTokens: 0, causes: {} },
+    agg7d: {
+      sessionsCount: 3,
+      totalTurns: 60,
+      inputTokens: 80000,
+      cacheReadTokens: 920000,
+      totalInputTokens: 1000000,
+      outputTokens: 43000,
+      cacheHitRate: 0.92,
+      daily
+    }
+  }, 'nonce123');
+
+  assert.match(html, /script-src 'nonce-nonce123'/);
+  assert.ok(!html.includes('<script>alert(1)</script>'));
+  assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+  assert.match(html, /Copy Savings Card/);
+  assert.match(html, /Star on GitHub/);
 });

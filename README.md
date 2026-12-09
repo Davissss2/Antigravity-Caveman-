@@ -1,23 +1,82 @@
-# 🦖 Antigravity Caveman — Cut 45–70% of Your Real AI Quota Burn
+<p align="center">
+  <img src="assets/hero-banner.jpg" alt="Antigravity Caveman — Cut 45-70% of Real AI Quota Burn" width="100%" />
+</p>
 
-> **"Why use many token when few do trick"**
+<h1 align="center">🦖 Antigravity Caveman</h1>
 
-[![CI](https://github.com/Davissss2/Antigravity-Caveman-/actions/workflows/ci.yml/badge.svg)](https://github.com/Davissss2/Antigravity-Caveman-/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/Davissss2/Antigravity-Caveman-?style=flat&label=Release)](https://github.com/Davissss2/Antigravity-Caveman-/releases)
-[![Stars](https://img.shields.io/github/stars/Davissss2/Antigravity-Caveman-?style=flat)](https://github.com/Davissss2/Antigravity-Caveman-/stargazers)
-[![Issues](https://img.shields.io/github/issues/Davissss2/Antigravity-Caveman-?style=flat)](https://github.com/Davissss2/Antigravity-Caveman-/issues)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat)](https://github.com/Davissss2/Antigravity-Caveman-/blob/master/LICENSE)
+<p align="center">
+  <strong>Cut 45–70% of Your Real AI Quota Burn in Antigravity IDE — Zero Dependencies</strong><br/>
+  <em>"Why use many token when few do trick"</em>
+</p>
 
-**Antigravity Caveman** is a lightweight, zero-dependency extension and native Antigravity plugin that attacks **both sides of AI quota burn**:
-
-1. **Output tokens** — terse response modes (`lite`, `full`, `compact`, `ultra`, `nano`) cut **65–90% of output tokens** without losing technical accuracy.
-2. **Input & Prompt Cache quota** — native `<15 ms` Node.js hooks (`Quota Guard` + `Context & Cache Watchdog`), real transcript telemetry, idle cache-TTL detection, and overhead auditing stop the silent 100k–350k uncached token spikes that actually drain daily quota.
+<p align="center">
+  <a href="https://github.com/Davissss2/Antigravity-Caveman-/actions/workflows/ci.yml"><img src="https://github.com/Davissss2/Antigravity-Caveman-/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/Davissss2/Antigravity-Caveman-/releases"><img src="https://img.shields.io/github/v/release/Davissss2/Antigravity-Caveman-?style=flat&label=Release&color=10b981" alt="Release" /></a>
+  <a href="https://open-vsx.org/extension/Davissss2/antigravity-caveman"><img src="https://img.shields.io/open-vsx/v/Davissss2/antigravity-caveman?label=Open%20VSX&color=a855f7" alt="Open VSX" /></a>
+  <a href="https://github.com/Davissss2/Antigravity-Caveman-/stargazers"><img src="https://img.shields.io/github/stars/Davissss2/Antigravity-Caveman-?style=flat&color=f59e0b" alt="Stars" /></a>
+  <a href="https://github.com/Davissss2/Antigravity-Caveman-/blob/master/LICENSE"><img src="https://img.shields.io/badge/License-MIT-38bdf8.svg?style=flat" alt="MIT License" /></a>
+</p>
 
 ---
 
-## 📈 Real-World Quota Savings (Empirical Data)
+**Antigravity Caveman** is a zero-dependency IDE extension + native `<15 ms` Node.js plugin that attacks **both sides of real AI quota burn**:
 
-Most token-saving tools only compress output text. Real Antigravity transcript telemetry (**25 real coding sessions / 3,203 model turns**) shows where quota actually goes:
+1. **Output tokens** — 8 distinct compression levels (`lite`, `full`, `compact`, `ultra`, `nano`, `wenyan-*`) cut **65–90% of output tokens** with instant mid-chat switching and zero loss of technical accuracy.
+2. **Input & Prompt Cache quota** — native `<15 ms` lifecycle hooks (`Quota Guard` + `Context & Cache Watchdog`), an interactive **Quota Dashboard**, **API-equivalent USD savings estimator**, and a **0-token Cold-Cache Brake** eliminate the silent 100k–350k uncached token spikes that actually drain daily quota.
+
+<p align="center">
+  <img src="assets/quota-architecture.png" alt="Before vs After Antigravity Caveman Quota Burn" width="100%" />
+</p>
+
+---
+
+## ⚡ See the Difference in 5 Seconds
+
+**Prompt:** *"Why does my React component keep re-rendering on every parent update?"*
+
+| Mode | Output | Est. Tokens | Cut |
+| :--- | :--- | :---: | :---: |
+| **Normal AI** | *"Your React component is re-rendering on every parent update because you are passing an inline object literal as a prop. In JavaScript, object literals create a brand-new reference on every render cycle, which causes `React.memo` shallow equality checks to fail. To fix this, wrap the object in `useMemo` so the reference stays stable across renders."* | **~66 tok** | baseline |
+| **`compact`** | `- Inline object prop creates new ref -> breaks React.memo -> re-render.`<br/>`- Fix: wrap object in useMemo.` | **~21 tok** | **−68%** |
+| **`nano`** | `inline obj ⇒ new ref ⇒ ≠ memo ⇒ re-render. ∴ useMemo.` | **~14 tok** | **−79%** |
+
+Multiply that across 300+ engineering turns per week — **plus** stopping 200k uncached Prompt Cache misses — and your daily quota lasts **2× to 3× longer**.
+
+---
+
+## 🚀 Quick Install (30 Seconds)
+
+### Option 1: 1-Line Install from Latest GitHub Release
+
+**Windows (PowerShell):**
+```powershell
+$u=(irm https://api.github.com/repos/Davissss2/Antigravity-Caveman-/releases/latest).assets|? name -like '*.vsix'|select -First 1 -exp browser_download_url; $f="$env:TEMP\antigravity-caveman.vsix"; irm $u -OutFile $f; antigravity --install-extension $f
+```
+
+**macOS / Linux (Bash):**
+```bash
+URL=$(curl -s https://api.github.com/repos/Davissss2/Antigravity-Caveman-/releases/latest | grep -oE 'https://[^"]+\.vsix' | head -n 1) && curl -sL "$URL" -o /tmp/antigravity-caveman.vsix && antigravity --install-extension /tmp/antigravity-caveman.vsix
+```
+*(Replace `antigravity` with `code` if installing in standard VS Code.)*
+
+### Option 2: Manual `.vsix` Install
+1. Download the latest `.vsix` from the [Releases page](https://github.com/Davissss2/Antigravity-Caveman-/releases).
+2. In Antigravity IDE / VS Code: `Extensions` → `...` → `Install from VSIX...`.
+3. Click **`🦖 Caveman`** in the bottom Status Bar → **Activate** + **Install/Update Quota Guard Plugin**.
+
+### Option 3: Build from Source
+```bash
+git clone https://github.com/Davissss2/Antigravity-Caveman-.git
+cd Antigravity-Caveman-
+npm run lint && npm test
+npm run package
+```
+
+---
+
+## 📈 Real-World Quota Telemetry (25 Sessions / 3,203 Turns)
+
+Most token-saving tools only trim output text. Empirical Antigravity transcript telemetry (**25 real coding sessions / 3,203 model turns**) shows where quota actually goes:
 
 | Metric (25 real sessions, 3,203 turns) | Volume | Why it matters for quota |
 | :--- | :---: | :--- |
@@ -30,12 +89,40 @@ Most token-saving tools only compress output text. Real Antigravity transcript t
 | Optimization Layer | Token / Metric Impact | Realistic Total Quota Saved |
 | :--- | :--- | :---: |
 | **1. Output Compression (`full` / `compact`)** | **−65% to −73%** output tokens (~2–3× faster replies) | **~20–35%** |
-| **2. Quota Guard (`PreToolUse`)** | Blocks accidental lockfiles, `>100 KB` `.log/.sql/.json/.csv` dumps, `>350 KB` unranged reads, and heavy-session direct images (avoids 50k–100k × remaining turns) | **~10–20%** |
+| **2. Quota Guard (`PreToolUse`)** | Blocks lockfiles, `>100 KB` `.log/.sql/.json/.csv` dumps, `>350 KB` unranged reads, and heavy-session direct images (avoids 50k–100k × remaining turns) | **~10–20%** |
 | **3. Context & Idle Cache-TTL Watchdog** | Keeps chats under ~120k–150k via `/compact` and flags `cold` sessions after `>=4 min` idle (avoids re-warming 150k–350k uncached context) | **~15–25%** |
 | **4. Fixed Overhead Hygiene** | Slimmed skill YAML descriptions + `Trim Verbose Skill Descriptions` + 24 KB sanitized diffs | **~3–8%** |
 | **Combined Full Stack** | Output compression + small context + **93–95% Prompt Cache hit** | **~45–70% total quota saved** |
 
-> *Honest math:* Output compression alone saves **~20–35%** of total quota because cached/uncached input still dominates long sessions. Combining Caveman output modes with Quota Guard + Cache/Context Watchdog delivers **~45–70%** real quota savings across multi-turn engineering sessions.
+> *Honest math:* Output compression alone saves **~20–35%** of total quota because input dominates long threads. Combining Caveman output modes with Quota Guard + Cache/Context Watchdog delivers **~45–70%** real quota savings across multi-turn engineering sessions.
+
+---
+
+## ✨ What's Inside (v3.0)
+
+<p align="center">
+  <img src="assets/dashboard-preview.png" alt="Antigravity Caveman Interactive Quota Dashboard" width="100%" />
+</p>
+
+- **📈 Interactive Quota Dashboard (`Caveman: Open Quota Dashboard`)**:
+  - Sleek dark Webview Dashboard with live intensity switcher pills (`lite` / `full` / `compact` / `ultra` / `nano` / `off`), 4 KPI hero cards, **7-day turns & Prompt Cache trend SVG chart**, visual **Cache-Drop Forensics** breakdown, and 1-click tool actions.
+- **💵 API-Equivalent USD Savings Estimator + Shareable Savings Card**:
+  - Maps active model families (Opus, Sonnet, Haiku, Gemini Pro/Flash, GPT) to transparent public reference rates to show estimated USD saved across output compression + Prompt Cache hits.
+  - Click **`Copy Savings Card`** to copy a clean Markdown telemetry summary ready for GitHub, X, Discord, or Reddit.
+- **🚀 8 Distinct Output Compression Modes + Live Mid-Chat Switching**:
+  - Contradiction-free per-mode rule profiles (`lite`, `full`, `compact`, `ultra`, `nano`, `wenyan-lite`, `wenyan-full`, `wenyan-ultra`).
+  - Switching intensity mid-chat applies **immediately on the next turn** via a 1-shot `PreInvocation` directive — **0 extra tokens and 0 Prompt Cache reset** when unchanged.
+- **🛡️ Native Antigravity Quota Guard (`PreToolUse`, <15 ms Node)**:
+  - Blocks unranged reads of lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `go.sum`, `Cargo.lock`), minified/map bundles (`*.min.js`, `*.map`), large data/log dumps (`>100 KB` `.log/.sql/.csv/.json/.jsonl/.xml/.svg/.har`), `>350 KB` unranged text files, and direct images in heavy sessions (`>=110k` tokens).
+- **⏱️ Zero-Token Context & Idle Cache Watchdog + 1-Shot Cold-Cache Brake (`PreInvocation`)**:
+  - Reads exact live context tokens from the tail of `transcript.jsonl` (<2 ms) — **0 tokens injected to the model**.
+  - Optional **`coldCacheAction`** (`off` default | `ask` | `auto-new-chat` | `warn-only`): stops cold heavy threads (`>=120k` idle `>=4m`) **before calling the model (0 tokens burned)** and offers 3 choices: **`New Chat + Context`** (~1k local handoff via official `ConversationService/CreateConversation`), **`Compact Current Chat`**, or **`Continue Here`**.
+- **🚦 Smart Status Bar Health Hub**:
+  - Passively shows live context + cache health (`🦖 Caveman: compact · ~48k · 94%`, or `· ~180k · cold`) with semantic background colors (`normal`, `warning`, `error`).
+- **📂 Pure-Node Offline File Compressor (<5 ms, 0 Python, 0 Tokens)**:
+  - Compresses `.md`/`.txt`/`.typ`/`.tex` docs locally with non-overwriting backups, sensitive-file guardrails, and structural preservation (YAML frontmatter, code blocks, inline backticks, URLs, paths).
+- **🩺 Overhead Auditor & Skill Description Trimmer**:
+  - Audits always-on rules, skill YAML frontmatter tokens, enabled MCP servers, duplicate skills, and slow Python hooks — plus multi-select offline trimming for bloated skill descriptions.
 
 ---
 
@@ -43,38 +130,11 @@ Most token-saving tools only compress output text. Real Antigravity transcript t
 
 Every time Prompt Cache breaks on a 200k-token chat, the next single turn pays **~200k uncached input tokens** (up to 10× normal turn cost). Caveman automates detection for all 5 causes:
 
-1. **Don't resume cold heavy chats (`>=80k` idle `>=4 min`)**: Server cache TTL expires after a few minutes idle. Watch the Status Bar for **`· cold`** — start a fresh chat or run `/compact` instead of re-warming 200k uncached tokens.
-2. **Compact at ~120k–150k tokens (don't drift to 350k)**: Re-warming a 40k session costs 40k; a miss at 350k costs **8.75× more**. Context Watchdog alerts once at Tier 1 (~110k) and Tier 2 (~220k) with **0 model tokens**.
-3. **Never switch models or edit `AGENTS.md` mid-heavy-session**: Changing the model or system rules invalidates 100% of the prefix cache. Caveman warns when switching intensity on chats `>=50k` tokens.
-4. **Delegate screenshots/images in heavy sessions**: Direct `.png/.jpg/.webp` reads above ~110k tokens fragment Prompt Cache and spike TTFT 3–7×. Quota Guard blocks them automatically and suggests delegating to a read-only subagent returning text-only findings.
-5. **Keep fixed per-turn overhead lean**: Always-on rules (`AGENTS.md`, `rules/*.md`) and every installed skill's YAML `description` are injected on **every turn**. Run `🩺 Audit Token Overhead` and `✂️ Trim Verbose Skill Descriptions` to keep fixed overhead low.
-
----
-
-## ⚡ Key Features
-
-- **🚀 Output Token Compression (`lite`, `full`, `compact`, `ultra`, `nano`)**: New **`compact`** mode sits right between `full` and `ultra` — shorter 1-line bullets, zero recaps, still fully readable with no cryptic math symbols.
-- **🛡️ Native Antigravity Quota Guard (`PreToolUse`, <15 ms Node)**:
-  - Blocks unranged reads of lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `go.sum`, `Cargo.lock`), minified/map bundles (`*.min.js`, `*.map`), large data/log dumps (`>100 KB` `.log/.sql/.csv/.json/.jsonl/.xml/.svg/.har`), `>350 KB` unranged files, and direct images in heavy sessions.
-- **⏱️ Zero-Token Context & Idle Cache Watchdog + 1-Shot Cold-Cache Brake (`PreInvocation`)**:
-  - Reads exact live context tokens from the last 64 KB of `transcript.jsonl` (<2 ms) — **0 tokens injected to the model**.
-  - **1-Shot Cold-Cache Brake + 3-Button Interactive Prompt**: When resuming a heavy (`>=120k`) idle (`>=4m`) thread, stops the turn **before calling the model (0 tokens burned)** and pops up a zero-polling IDE notification with 3 choices: **`New Chat + Context`** (auto-creates via official `ConversationService/CreateConversation` when available + copies ~1k handoff), **`Compact Current Chat`** (copies `/compact`), or **`Continue Here`** (unlocks resend immediately).
-  - One-shot `user_markdown` alerts for Tier 1/Tier 2 context growth, Prompt Cache drops (`<35%`), and smart suggestions to switch to `compact`/`ultra`.
-- **🔄 One-Click Fresh-Chat Handoff (`Copy Fresh-Chat Handoff`)**:
-  - Builds a ~500–1,200 token local summary (`transcript.jsonl` + git branch/status) in <10 ms with 0 tokens so starting a fresh chat takes 2 seconds instead of paying 200k uncached.
-- **📊 Real Antigravity Session Stats + 7-Day Telemetry + Cache-Drop Forensics**:
-  - Reads native Antigravity `PLANNER_RESPONSE` fields (`input_tokens`, `cache_read_tokens`, `output_tokens`).
-  - Displays current context window, Cache Hit %, estimated output tokens saved, **7-day cumulative totals**, and **per-cause Cache Drop Forensics** (`Idle TTL`, `Model switch`, `Image/media`, `Async/system msg`).
-- **🚦 Smart Status Bar Health Hub**:
-  - Passively shows live context + cache health (`🦖 Caveman: compact · ~48k · 94%`, or `· ~180k · cold` when idle TTL expired) with semantic background colors (`normal`, `warning`, `error`).
-- **📂 Pure-Node Offline File Compressor (<5 ms, 0 Python, 0 Tokens)**:
-  - Compresses `.md`/`.txt`/`.typ`/`.tex` docs directly in Node.js with automatic out-of-tree backups (preserves YAML frontmatter, fenced code blocks, inline backticks, URLs, and paths). Optional Claude `--llm` mode also supported.
-- **✂️ Trim Verbose Skill Descriptions**:
-  - Multi-select QuickPick trims bloated YAML `description` frontmatter across installed skills offline (with automatic backups) to slash fixed per-turn system-prompt overhead.
-- **🧹 Sanitized Diffs (`Generate Commit Message` & `Code Review`)**:
-  - Automatically excludes lockfiles and minified/map assets from git diffs and caps huge diffs at 24 KB + `--stat`.
-- **🔄 Auto-Sync Plugin, Skills & Rules on Upgrade**:
-  - Upgrading the `.vsix` automatically updates installed hooks, libraries, bundled skills, and active rules while preserving your chosen intensity.
+1. **Don't resume cold heavy chats (`>=80k` idle `>=4 min`)**: Watch the Status Bar for **`· cold`** — copy a ~1k Fresh-Chat Handoff or run `/compact` instead of re-warming 200k uncached tokens.
+2. **Compact at ~120k–150k tokens (don't drift to 350k)**: Re-warming a 40k session costs 40k; a miss at 350k costs **8.75× more**.
+3. **Never switch models or edit `AGENTS.md` mid-heavy-session**: Changing model or system prefix invalidates 100% of cached input.
+4. **Delegate screenshots/images in heavy sessions**: Direct `.png/.jpg/.webp` reads above ~110k tokens fragment Prompt Cache and spike TTFT 3–7×. Quota Guard blocks them automatically and nudges subagent delegation.
+5. **Keep fixed per-turn overhead lean**: Always-on rules and every installed skill's YAML `description` are injected every turn. Run `🩺 Audit Token Overhead` and `✂️ Trim Verbose Skill Descriptions`.
 
 ---
 
@@ -84,68 +144,45 @@ Every time Prompt Cache breaks on a 200k-token chat, the next single turn pays *
 | :--- | :---: | :---: | :--- | :--- |
 | **lite** | ⬜ | ~35% | Drop filler/hedging. Keep full sentences. | *"Wrap in `useMemo` to prevent re-renders caused by new object references."* |
 | **full** | 🟦 | ~65% | Classic caveman (default). Drop articles, pronouns, filler. Fragments OK. | *"New object ref each render. Inline object prop = re-render. Use `useMemo`."* |
-| **compact** | 🟪 | ~73% | Tighter than `full`, still readable. 1-line bullets, zero intros/recaps, no cryptic symbols. | *"Inline object prop creates new ref -> re-render. Fix: wrap in `useMemo`."* |
-| **ultra** | 🟥 | ~80% | Telegraphic shorthand. Keywords, arrows (`→`), max 10–15 prose words. | *"Inline obj prop → new ref → re-render. `useMemo`."* |
-| **nano** | 🔥 | ~90% | Maximum compression. Logic/math symbols (`∴`, `∵`, `⇒`, `∅`), zero prose. | *"obj ref ⇒ re-render. `useMemo`."* |
+| **compact** | 🟪 | ~73% | Tighter than `full`, still readable. 1-line bullets, zero intros/recaps, no cryptic symbols. | *"- Inline object prop creates new ref -> re-render. Fix: wrap in `useMemo`."* |
+| **ultra** | 🟥 | ~80% | Telegraphic shorthand. Keywords, arrows (`→`), max 15 prose words. | *"Inline obj prop → new ref → re-render. `useMemo`."* |
+| **nano** | 🔥 | ~90% | Maximum compression. Logic/math symbols (`∴`, `∵`, `⇒`, `∅`), zero prose. | *"inline obj ⇒ new ref ⇒ re-render. ∴ `useMemo`."* |
 | **wenyan-lite** | 🟨 | ~75% | Classical Chinese grammar, light compression. | *"組件頻重繪，以每繪新生對象參照故。以 useMemo 包之。"* |
 | **wenyan-full** | 🟧 | ~85% | Fully 文言文 (Classical Chinese). | *"每繪新生對象參照，故重繪；以 useMemo 包之則免。"* |
-| **wenyan-ultra** | 🟫 | ~90% | Extreme Classical Chinese shorthand. | *"新參照→重繪。useMemo Wrap。"* |
+| **wenyan-ultra** | 🟫 | ~90% | Extreme Classical Chinese shorthand. | *"新參照→重繪。`useMemo`解。"* |
 
 ---
 
-## ⚙️ Bundled Skills (7)
+## ⚙️ Bundled Skills (7) & Commands
 
-When Caveman Mode is active, Antigravity automatically syncs these 7 slimmed skills into `~/.gemini/config/skills/`:
+When Caveman Mode is active, Antigravity syncs 7 slimmed skills into `~/.gemini/config/skills/`:
 
-1. **`/caveman [lite|full|compact|ultra|nano|wenyan]`**: Switch response compression intensity.
-2. **`/caveman-commit`**: Terse Conventional Commits message (`<=50` char subject, why over what).
-3. **`/caveman-review`**: One-line actionable diff findings (`L42: bug: user null. Add guard.`).
-4. **`/caveman-compress <file>`**: Compress markdown/text reference docs offline (`--local`, 0 tokens) or via `--llm`.
-5. **`/cavecrew`**: Antigravity subagent delegation guide (`research`/`self`/`define_subagent`) enforcing compact bullet returns.
-6. **`/caveman-help`**: One-shot quick-reference card for modes, skills, and Antigravity settings.
-7. **`/caveman-stats`**: Reads real Antigravity `transcript.jsonl` (`PLANNER_RESPONSE`) telemetry for current session stats.
+`/caveman` · `/caveman-commit` · `/caveman-review` · `/caveman-compress` · `/cavecrew` · `/caveman-help` · `/caveman-stats`
 
----
+### Extension Commands (`Ctrl+Shift+P` or click `🦖 Caveman` in Status Bar)
 
-## ⌨️ Extension Commands
-
-Click `🦖 Caveman` in the Status Bar or press `Ctrl+Shift+P` (`Cmd+Shift+P` on macOS):
-
-- **`🦖 Caveman: Open Menu`**: QuickPick hub (toggle, switch intensity, run tools).
-- **`🦖 Caveman: Activate`** / **`🛑 Caveman: Deactivate`**: Enable or cleanly remove rules + skills.
-- **`🦖 Caveman: Compress Active File`**: Compresses active markdown/text file offline in pure Node (<5 ms, 0 tokens) with out-of-tree backup.
-- **`🦖 Caveman: Generate Commit Message`**: Copies sanitized staged/unstaged diff (lockfiles/maps excluded, 24 KB cap) wrapped in `/caveman-commit`.
-- **`🦖 Caveman: Code Review`**: Copies sanitized file/workspace diff (24 KB cap) wrapped in `/caveman-review`.
-- **`🦖 Caveman: Show Session Stats`**: Displays live session tokens, Cache Hit %, Cache-Drop Forensics, estimated output savings, and 7-day cumulative stats.
-- **`🔄 Caveman: Copy Fresh-Chat Handoff`**: Copies a compact ~1k-token handoff summary (recent goals + assistant state + git status, 0 tokens) ready to paste into a new chat.
-- **`🩺 Caveman: Audit Token Overhead`**: Reports always-on rule tokens, installed skill frontmatter tokens, enabled MCP servers, recent cache hit health, duplicate skills, and slow sync Python hooks.
-- **`✂️ Caveman: Trim Verbose Skill Descriptions`**: Multi-select offline trimmer for heavy (`>=100 tok/turn`) skill YAML descriptions.
-- **`🛡️ Caveman: Install/Update Quota Guard Plugin`**: Installs/updates native Antigravity hooks in `~/.gemini/config/plugins/antigravity-caveman/`.
+- **`📈 Caveman: Open Quota Dashboard`** — Interactive Webview Dashboard (KPIs, USD estimate, 7-day chart, forensics, live switcher).
+- **`📋 Caveman: Copy Savings Card`** — Copy shareable 7-day token & USD savings summary.
+- **`🦖 Caveman: Open Menu`** / **`Activate`** / **`Deactivate`** — Toggle Caveman Mode or change intensity.
+- **`📊 Caveman: Show Session Stats`** — Output Channel report with Cache Hit %, USD estimate, Cache-Drop Forensics, and 7-day totals.
+- **`🔄 Caveman: Copy Fresh-Chat Handoff`** — Build ~1k-token local handoff summary (`transcript.jsonl` + git status, 0 tokens).
+- **`❄️ Caveman: Configure Cold-Cache Action`** — Switch between `off`, `ask`, `auto-new-chat`, `warn-only`.
+- **`📂 Caveman: Compress Active File`** — Offline pure-Node markdown compression (<5 ms, 0 tokens, out-of-tree backup).
+- **`📝 Caveman: Generate Commit Message`** / **`🔍 Code Review`** — Sanitized diffs (lockfiles/maps excluded, 24 KB cap).
+- **`🩺 Caveman: Audit Token Overhead`** / **`✂️ Trim Verbose Skill Descriptions`** — Audit & slim fixed per-turn prompt bloat.
+- **`🛡️ Caveman: Install/Update Quota Guard Plugin`** — Install/sync native Antigravity hooks in `~/.gemini/config/plugins/antigravity-caveman/`.
 
 ---
 
-## 🛠️ Installation & Settings
+## ⚙️ Visual IDE Settings (`antigravityCaveman.*`)
 
-### Option 1: Install from `.vsix` (Recommended)
-1. Download the latest `.vsix` from the [Releases page](https://github.com/Davissss2/Antigravity-Caveman-/releases).
-2. In Antigravity IDE / VS Code: `Extensions` → `...` → `Install from VSIX...`.
-
-### Option 2: Build from Source
-```bash
-git clone https://github.com/Davissss2/Antigravity-Caveman-.git
-cd Antigravity-Caveman-
-npm run lint && npm test
-npm run package
-```
-
-### Visual IDE Settings (`antigravityCaveman.*`)
 Synced automatically to `~/.gemini/config/plugins/antigravity-caveman/config.json`:
 
 - `antigravityCaveman.defaultIntensity`: `lite` | `full` | `compact` | `ultra` | `nano` | `wenyan-*`
-- `antigravityCaveman.compress.mode`: `auto` | `local` (pure Node, 0 tokens, no Python) | `llm` (Python + Claude)
+- `antigravityCaveman.compress.mode`: `auto` | `local` (pure Node, 0 tokens) | `llm` (Python + Claude)
 - `antigravityCaveman.quotaGuard.enabled` / `maxUnrangedKB` (`350`) / `maxDataDumpKB` (`100`) / `imageGuardSessionKB` (`500`)
 - `antigravityCaveman.watchdog.enabled` / `tier1KB` (`500`) / `tier2KB` (`1000`) / `turnWarn` (`20`) / `coldCacheAction` (`off` default | `ask` | `auto-new-chat` | `warn-only`) / `coldBrakeMinTokens` (`120000`)
-- `antigravityCaveman.statusBar.showSessionSize`: show passive context + cache hit / `cold` badge on focus
+- `antigravityCaveman.statusBar.showSessionSize`: passive context + cache hit / `cold` badge on focus
 
 Environment overrides (`CAVEMAN_QUOTA_GUARD=0`, `CAVEMAN_MAX_UNRANGED_KB`, `CAVEMAN_MAX_DATADUMP_KB`, `CAVEMAN_IMAGE_GUARD_KB`, `CAVEMAN_WATCHDOG=0`) take precedence over `config.json`.
 
@@ -159,8 +196,6 @@ Environment overrides (`CAVEMAN_QUOTA_GUARD=0`, `CAVEMAN_MAX_UNRANGED_KB`, `CAVE
 | 🏷️ **Releases** | [Download latest .vsix](https://github.com/Davissss2/Antigravity-Caveman-/releases) |
 | 📜 **Changelog** | [CHANGELOG.md](https://github.com/Davissss2/Antigravity-Caveman-/blob/master/CHANGELOG.md) |
 | ⚖️ **License** | [MIT](https://github.com/Davissss2/Antigravity-Caveman-/blob/master/LICENSE) |
-| 🙏 **Based on** | [JuliusBrussee/caveman](https://github.com/JuliusBrussee/caveman) |
+| 🙏 **Inspired by** | [JuliusBrussee/caveman](https://github.com/JuliusBrussee/caveman) |
 
-PRs welcome — run `npm run lint && npm test` before submitting.
-
-*Made with 🦖 by [Davissss2](https://github.com/Davissss2) — based on [caveman](https://github.com/JuliusBrussee/caveman) by Julius Brussee.*
+If Antigravity Caveman saves you daily quota, consider **starring the repo** so other Antigravity developers can find it! PRs welcome — run `npm run lint && npm test` before submitting.

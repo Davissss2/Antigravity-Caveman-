@@ -1,5 +1,26 @@
 # Changelog
 
+## 3.0.0
+
+- **Interactive Quota Dashboard (`📈 Caveman: Open Quota Dashboard`, `lib/dashboard.js`)**: Zero-dependency dark VS Code Webview Dashboard with live intensity quick-switcher pills (`lite`, `full`, `compact`, `ultra`, `nano`, `off`), 4 KPI hero cards, 7-day daily turns & Prompt Cache trend SVG chart, visual Cache-Drop Forensics breakdown, one-click tool actions, and strict CSP + HTML escaping.
+- **API-Equivalent USD Savings Estimator (`lib/savings.js`)**: Automatically maps active model families (Opus, Sonnet, Haiku, Gemini Pro/Flash, GPT, Frontier ref) to transparent public reference rates and displays estimated API-equivalent USD saved across both output compression and Prompt Cache hits in the Dashboard and `Show Session Stats`.
+- **Shareable Savings Card (`📋 Caveman: Copy Savings Card`)**: One-click command and Dashboard button that copies a clean Markdown summary of your 7-day Cache Hit %, output tokens saved, and API-equivalent USD saved ready to share in GitHub, X, Discord, or Reddit.
+- **Quota Guard Image Bug Fix (`lib/quota.js`)**: Fixed >350 KB images in light sessions falling through to the text `maxUnrangedBytes` rule (which asked for `StartLine/EndLine` on binary images). Heavy-session image cache protection remains active.
+- **Visual Assets & 1-Command Installer (`assets/`, `README.md`)**: Added custom GitHub hero banner, `1280x640` OpenGraph social preview, retina SVG Before-vs-After telemetry graphic, side-by-side token benchmark, and PowerShell/Bash 1-line `.vsix` installers.
+
+## 2.9.0
+
+- **Modular Core & Faster Hook Startup (`lib/config.js`, `lib/modes.js`, `lib/transcript.js`, `lib/quota.js`, `lib/watchdog.js`, `lib/compress.js`, `lib/audit.js`)**: Split monolithic `lib/core.js` into focused submodules (keeping `lib/core.js` as a backwards-compatible barrel). `hooks/quota-guard.js` now skips transcript I/O completely for non-image `read_file` calls, and `hooks/context-watchdog.js` reads only the last 512 KB for `auto-new-chat` handoffs.
+- **Non-Blocking Extension I/O (`extension.js`)**: Converted `findLatestSessionLog`, `updateStatusBar` (5s TTL cache + single rule read), `showStatsCommand` (single-pass parsing + cached async 7-day aggregation), `findPythonCommand`, and `hasClaudeBackend` (with Windows `.cmd` support) to async so Alt-Tab and stats never freeze the Extension Host.
+- **Security & Multi-Window Reliability (`extension.js`, `hooks/context-watchdog.js`)**: `cold-brake-signal.json` is written with mode `0o600`, omits `csrfToken` when auto-handoff already succeeded, and is claimed atomically by the focused window and deleted immediately from disk. Plugin sync copies in-place without deleting `hooks/` or `lib/` first, avoiding `MODULE_NOT_FOUND` races.
+- **Compressor & Watchdog Bug Fixes (`lib/compress.js`, `lib/watchdog.js`, `lib/transcript.js`)**: Fixed `$&`/`$1`/`$$` replacement corruption in protected code/URLs, stopped stripping Spanish `"a"`, preserved CRLF endings, added `SENSITIVE_NAME_TOKENS` + 500 KB cap + post-compression structural validation + non-overwriting hashed backups, added progressive tail expansion (64 KB -> 256 KB -> 1 MB), compaction state reset + stale temp cleanup, `modeSync` preservation across Cold-Cache `terminate`, `GEMINI.md` hook fallback, `http`/`https`/IPv6 endpoint parsing, and `defaultIntensity` preselection.
+
+## 2.8.0
+
+- **Fixed Distinct Intensity Modes (`lib/core.js`, `skills/caveman/SKILL.md`)**: Replaced the shared boilerplate rule block with contradiction-free per-mode profiles (`INTENSITY_PROFILES`) and concrete inline 1-line examples for all 8 modes (`lite`, `full`, `compact`, `ultra`, `nano`, `wenyan-lite`, `wenyan-full`, `wenyan-ultra`). Fixes `lite` being forced into caveman fragments, `ultra`/`nano` being contradicted by `[thing] [action]`, `wenyan-*` being overridden by "Preserve user's language", and other plugins' generic brevity rules flattening all modes into one style.
+- **Live Mid-Chat Mode Switching (`hooks/context-watchdog.js`)**: Antigravity snapshots `<RULE[user_global]>` (`CustomizationSnapshot`) per conversation, so editing `AGENTS.md` mid-chat never took effect in an active chat. `PreInvocation` now tracks `lastIntensity` per conversation and injects a 1-shot `systemMessage` directive (plus inline `user_markdown` confirmation) ONLY when intensity actually changes or Caveman is activated/deactivated — applying immediately on the next turn with 0 tokens and 0 Prompt Cache impact when unchanged.
+- **Clean Native Plugin Sync (`extension.js`)**: Cleans stale destination `hooks/` and `lib/` directories before copying during plugin install/upgrade, preventing nested duplicate folders.
+
 ## 2.7.0
 
 - **Unified Cold-Cache Mode Control (`antigravityCaveman.watchdog.coldCacheAction`, default `off`)**: Off by default so it never interrupts unless enabled. Switch anytime between `off` (disabled), `ask` (1-shot brake + interactive buttons), `auto-new-chat` (automatic fresh-chat handoff with zero prompts), or `warn-only` (silent reminder, never blocks).

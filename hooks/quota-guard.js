@@ -2,7 +2,9 @@
 
 const fs = require('fs');
 const path = require('path');
-const { checkReadFileQuota, loadPluginConfig, readTailSessionMetrics } = require('../lib/core');
+const { checkReadFileQuota, isImageFilePath } = require('../lib/quota');
+const { loadPluginConfig } = require('../lib/config');
+const { readTailSessionMetrics } = require('../lib/transcript');
 
 const ALLOW_RESPONSE = '{"decision":"allow"}';
 
@@ -46,13 +48,20 @@ async function main() {
   }
 
   const args = (payload.toolCall && payload.toolCall.args) || {};
+  const targetPath = args.Path || args.AbsolutePath || args.path || '';
   const maxKb = Number(process.env.CAVEMAN_MAX_UNRANGED_KB) || Number(cfg.maxUnrangedKB) || 350;
   const maxDataDumpKb = Number(process.env.CAVEMAN_MAX_DATADUMP_KB) || Number(cfg.maxDataDumpKB) || 100;
   const imageGuardKb = Number(process.env.CAVEMAN_IMAGE_GUARD_KB) || Number(cfg.imageGuardSessionKB) || 500;
-  const tailMetrics = payload.transcriptPath ? readTailSessionMetrics(payload.transcriptPath) : null;
-  const transcriptSizeBytes = tailMetrics
-    ? tailMetrics.fileSizeBytes
-    : (payload.transcriptPath ? safeStatSize(payload.transcriptPath) : null);
+
+  // Lazy transcript read: only inspect session tail when target is an image
+  let tailMetrics = null;
+  let transcriptSizeBytes = null;
+  if (payload.transcriptPath && isImageFilePath(targetPath)) {
+    tailMetrics = readTailSessionMetrics(payload.transcriptPath);
+    transcriptSizeBytes = tailMetrics
+      ? tailMetrics.fileSizeBytes
+      : safeStatSize(payload.transcriptPath);
+  }
 
   const verdict = checkReadFileQuota(args, safeStatSize, {
     maxUnrangedBytes: maxKb * 1024,

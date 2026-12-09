@@ -8,3 +8,5 @@ test/**
 **/*.pyc
 **/*.pyo
 *.vsix
+assets/social-preview.png
+assets/social-preview.jpg

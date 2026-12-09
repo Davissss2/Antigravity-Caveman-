@@ -1,8 +1,8 @@
 {
   "name": "antigravity-caveman",
   "displayName": "🦖 Antigravity Caveman",
-  "description": "Toggle caveman token compression for Antigravity AI — adds a status bar menu to activate/deactivate directly in the IDE",
-  "version": "2.7.0",
+  "description": "Cut 45–70% of real AI quota burn in Antigravity IDE — token compression, live Prompt Cache Dashboard, USD savings estimator, Quota Guard hooks, and 0-token Cold-Cache Brake",
+  "version": "3.0.0",
   "publisher": "Davissss2",
   "license": "MIT",
   "homepage": "https://github.com/Davissss2/Antigravity-Caveman-#readme",
@@ -30,7 +30,12 @@
     "tokens",
     "compression",
     "antigravity",
+    "prompt-caching",
+    "quota",
     "ai",
+    "claude",
+    "gemini",
+    "dashboard",
     "prompt-engineering"
   ],
   "activationEvents": [
@@ -62,6 +67,14 @@
       {
         "command": "caveman.codeReview",
         "title": "🦖 Caveman: Code Review"
+      },
+      {
+        "command": "caveman.openDashboard",
+        "title": "📈 Caveman: Open Quota Dashboard"
+      },
+      {
+        "command": "caveman.copySavingsCard",
+        "title": "📋 Caveman: Copy Savings Card"
       },
       {
         "command": "caveman.showStats",
@@ -158,6 +171,7 @@
         "antigravityCaveman.watchdog.coldBrakeEnabled": {
           "type": "boolean",
           "default": false,
+          "deprecationMessage": "Deprecated: use antigravityCaveman.watchdog.coldCacheAction instead.",
           "description": "Legacy toggle (use watchdog.coldCacheAction instead)."
         },
         "antigravityCaveman.watchdog.coldBrakeMinTokens": {
@@ -169,7 +183,8 @@
         "antigravityCaveman.watchdog.autoHandoffEnabled": {
           "type": "boolean",
           "default": false,
-          "description": "When Cold-Cache Brake triggers and Antigravity ConversationService env vars are available, automatically spin up a fresh conversation seeded with a compact ~1k-token handoff summary."
+          "deprecationMessage": "Deprecated: set antigravityCaveman.watchdog.coldCacheAction to 'auto-new-chat' instead.",
+          "description": "Legacy toggle (set watchdog.coldCacheAction to 'auto-new-chat' instead)."
         },
         "antigravityCaveman.statusBar.showSessionSize": {
           "type": "boolean",
@@ -180,7 +195,7 @@
     }
   },
   "scripts": {
-    "lint": "node --check extension.js && node --check lib/core.js && node --check hooks/quota-guard.js && node --check hooks/context-watchdog.js",
+    "lint": "node --check extension.js && node --check lib/core.js && node --check lib/config.js && node --check lib/modes.js && node --check lib/transcript.js && node --check lib/quota.js && node --check lib/watchdog.js && node --check lib/compress.js && node --check lib/audit.js && node --check lib/savings.js && node --check lib/dashboard.js && node --check hooks/quota-guard.js && node --check hooks/context-watchdog.js && node --check test/core.test.js",
     "test": "node --test test/*.test.js",
     "package": "npx --yes @vscode/vsce package"
   }
