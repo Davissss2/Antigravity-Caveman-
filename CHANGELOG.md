@@ -1,5 +1,22 @@
 # Changelog
 
+## 3.1.0
+
+- **Critical Dashboard & Telemetry Fixes (`extension.js`, `lib/transcript.js`, `lib/savings.js`, `lib/compress.js`)**:
+  - Fixed `COLD` badge never appearing in Dashboard (`isSessionCacheCold` returned boolean instead of `{ cold, idleMinutes }` -> added `getColdCacheStatus` using exact last turn timestamp).
+  - Fixed multi-session USD savings skew by weighting per-model pricing (`estimateAggregateCostMetrics`, plus DeepSeek & Codex tiers) instead of applying only the latest session's model to all 7d/30d sessions.
+  - Fixed `findLatestSessionLogAsync` unnecessarily scanning `~/.gemini/config/projects` and `~/.claude/projects` on every focus even when a brain transcript already existed.
+  - Fixed `compressMarkdownLocal` collapsing 3+ blank lines inside fenced code blocks (which caused post-compression fence validation to abort compression); blank-line collapsing now runs only outside fences.
+  - Fixed concurrent Dashboard render races (`dashboardRenderSeq`) and added 15s Overhead Audit caching during rapid timeframe switches.
+  - Switched daily trend bucketing to local timezone (`formatLocalDateKey`), deduplicated async/sync aggregation helpers, parallelized transcript parsing in batches of 6, and added Gemini `usageMetadata` support.
+- **Quota Guard Shield & Extended Filters (`lib/quota.js`, `hooks/quota-guard.js`, `lib/config.js`)**:
+  - Persists block telemetry (`guard-stats.json`) with blocked count, category breakdown, estimated tokens avoided, and 1-click Dashboard reset (surfaced in Dashboard, `Show Session Stats`, and Savings Card).
+  - Added extended lockfiles (`uv.lock`, `flake.lock`, `Podfile.lock`, `Package.resolved`, `mix.lock`, `gradle.lockfile`, `packages.lock.json`, `pipfile.lock`, `pdm.lock`, `shrinkwrap.yaml`), binary/DB/archive blocking (`.sqlite`, `.db`, `.parquet`, `.wasm`, `.zip`, etc.), extended generated dirs (`.nuxt`, `.svelte-kit`, `.venv`, `coverage`, `.turbo`), and user-configurable `allowPatterns` / `extraBlockPatterns`.
+- **Dashboard v2 & Onboarding (`lib/dashboard.js`, `extension.js`, `package.json`)**:
+  - Added `24h` / `7d` / `30d` timeframe selector, Classical Chinese (`wenyan-*`) dropdown switcher, Quota Guard Shield KPI, Per-Model Breakdown card, inline Overhead Audit Summary card, passive focus auto-refresh, one-click `Install Hooks Now` banner, and one-time first-run onboarding toast.
+  - Added Explorer context menu (`Compress Active File` on `.md`/`.txt`/`.typ`/`.tex`) and Editor context menu (`Code Review` on selection).
+- **Smart Handoff v2 (`lib/transcript.js`)**: Extracts modified files from edit tool calls (`toolCall`, `tool_calls`, `tool_name`/`tool_input`) and recent test/error lines in addition to user goals and assistant notes.
+
 ## 3.0.0
 
 - **Interactive Quota Dashboard (`📈 Caveman: Open Quota Dashboard`, `lib/dashboard.js`)**: Zero-dependency dark VS Code Webview Dashboard with live intensity quick-switcher pills (`lite`, `full`, `compact`, `ultra`, `nano`, `off`), 4 KPI hero cards, 7-day daily turns & Prompt Cache trend SVG chart, visual Cache-Drop Forensics breakdown, one-click tool actions, and strict CSP + HTML escaping.

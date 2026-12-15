@@ -2,7 +2,7 @@
   "name": "antigravity-caveman",
   "displayName": "🦖 Antigravity Caveman",
   "description": "Cut 45–70% of real AI quota burn in Antigravity IDE — token compression, live Prompt Cache Dashboard, USD savings estimator, Quota Guard hooks, and 0-token Cold-Cache Brake",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "publisher": "Davissss2",
   "license": "MIT",
   "homepage": "https://github.com/Davissss2/Antigravity-Caveman-#readme",
@@ -101,6 +101,22 @@
         "title": "🛡️ Caveman: Install/Update Quota Guard Plugin"
       }
     ],
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "caveman.compressActiveFile",
+          "when": "resourceExtname =~ /^\\.(md|txt|typ|tex)$/i",
+          "group": "modification"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "caveman.codeReview",
+          "when": "editorHasSelection",
+          "group": "1_modification"
+        }
+      ]
+    },
     "configuration": {
       "title": "Antigravity Caveman",
       "properties": {
@@ -138,6 +154,18 @@
           "default": 500,
           "minimum": 100,
           "description": "Session transcript size (KB) above which direct image reads are blocked to protect Prompt Cache (suggests subagent delegation)."
+        },
+        "antigravityCaveman.quotaGuard.allowPatterns": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Glob-like filename or path patterns always allowed by Quota Guard (e.g. 'fixtures/*.json', 'Cargo.lock')."
+        },
+        "antigravityCaveman.quotaGuard.extraBlockPatterns": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Extra glob-like filename or path patterns blocked by Quota Guard when read without small line bounds (e.g. 'generated/**', '*.snap')."
         },
         "antigravityCaveman.watchdog.enabled": {
           "type": "boolean",

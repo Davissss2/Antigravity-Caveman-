@@ -10,3 +10,5 @@ test/**
 *.vsix
 assets/social-preview.png
 assets/social-preview.jpg
+guard-stats.json
+cold-brake-signal.json

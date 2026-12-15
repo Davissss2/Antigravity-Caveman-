@@ -37,19 +37,26 @@ const {
   estimateSavings,
   resolvePricingProfile,
   estimateCostMetrics,
+  estimateAggregateCostMetrics,
   formatUsd,
   formatCompactTokens,
   buildSavingsCardMarkdown,
   buildDashboardHtml,
   buildDailyChartSvg,
   isImageFilePath,
+  matchSimplePattern,
   checkReadFileQuota,
+  readQuotaGuardStats,
+  recordQuotaGuardBlock,
+  resetQuotaGuardStats,
   evaluateWatchdog,
   pruneStaleWatchdogStates,
   auditAntigravityOverhead,
   DEFAULT_PLUGIN_CONFIG,
   loadPluginConfig,
+  getColdCacheStatus,
   isSessionCacheCold,
+  formatLocalDateKey,
   formatSessionBadge,
   getSessionHealthLevel,
   DIFF_EXCLUDE_PATHSPECS,
@@ -231,14 +238,20 @@ test('hooks/quota-guard.js outputs explicit decision:allow for permitted reads a
   assert.equal(allowRes.status, 0);
   assert.deepEqual(JSON.parse(allowRes.stdout), { decision: 'allow' });
 
-  const denyRes = cp.spawnSync(process.execPath, [hookPath], {
-    input: JSON.stringify({ toolCall: { args: { Path: '/repo/package-lock.json' } } }),
-    encoding: 'utf-8'
-  });
-  assert.equal(denyRes.status, 0);
-  const denyPayload = JSON.parse(denyRes.stdout);
-  assert.equal(denyPayload.decision, 'deny');
-  assert.ok(denyPayload.reason.includes('Lockfile'));
+  const tmpStats = path.join(os.tmpdir(), `caveman-guard-test-${Date.now()}.json`);
+  try {
+    const denyRes = cp.spawnSync(process.execPath, [hookPath], {
+      input: JSON.stringify({ toolCall: { args: { Path: '/repo/package-lock.json' } } }),
+      env: { ...process.env, CAVEMAN_GUARD_STATS_PATH: tmpStats },
+      encoding: 'utf-8'
+    });
+    assert.equal(denyRes.status, 0);
+    const denyPayload = JSON.parse(denyRes.stdout);
+    assert.equal(denyPayload.decision, 'deny');
+    assert.ok(denyPayload.reason.includes('Lockfile'));
+  } finally {
+    fs.rmSync(tmpStats, { force: true });
+  }
 });
 
 test('loadPluginConfig merges valid config.json and falls back cleanly on missing/invalid file', () => {
@@ -1062,4 +1075,228 @@ test('buildDashboardHtml renders strict CSP, escapes untrusted strings, and draw
   assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
   assert.match(html, /Copy Savings Card/);
   assert.match(html, /Star on GitHub/);
+});
+
+test('getColdCacheStatus returns structured cold flag and idleMinutes for Dashboard & badge', () => {
+  const now = Date.parse('2026-12-01T08:15:00Z');
+  const cold = getColdCacheStatus(Date.parse('2026-12-01T08:05:00Z'), 140000, { nowMs: now });
+  assert.equal(cold.cold, true);
+  assert.equal(cold.idleMinutes, 10);
+
+  const warm = getColdCacheStatus(Date.parse('2026-12-01T08:13:00Z'), 140000, { nowMs: now });
+  assert.equal(warm.cold, false);
+  assert.equal(warm.idleMinutes, 2);
+
+  const light = getColdCacheStatus(Date.parse('2026-12-01T08:00:00Z'), 30000, { nowMs: now });
+  assert.equal(light.cold, false);
+});
+
+test('estimateAggregateCostMetrics weights USD per model instead of single latest model', () => {
+  const agg = {
+    inputTokens: 200000,
+    cacheReadTokens: 2000000,
+    outputTokens: 200000,
+    byModel: [
+      { model: 'gemini-2.5-flash', sessions: 5, turns: 100, inputTokens: 150000, cacheReadTokens: 1500000, outputTokens: 150000, cacheHitRate: 0.909 },
+      { model: 'claude-opus-4-6', sessions: 1, turns: 10, inputTokens: 50000, cacheReadTokens: 500000, outputTokens: 50000, cacheHitRate: 0.909 }
+    ]
+  };
+
+  const weighted = estimateAggregateCostMetrics(agg, 'compact', 'claude-opus-4-6');
+  const naiveOpus = estimateCostMetrics({
+    inputTokens: agg.inputTokens,
+    cacheReadTokens: agg.cacheReadTokens,
+    outputTokens: agg.outputTokens,
+    mode: 'compact',
+    model: 'claude-opus-4-6'
+  });
+
+  assert.equal(weighted.modelBreakdown.length, 2);
+  assert.equal(weighted.pricing.id, 'per-model');
+  assert.ok(weighted.totalSavedUsd < naiveOpus.totalSavedUsd * 0.5, 'weighted multi-model cost must not inflate Flash sessions to Opus pricing');
+});
+
+test('parseSessionLog supports Gemini usageMetadata and records lastTimestampMs', () => {
+  const raw = JSON.stringify({
+    type: 'PLANNER_RESPONSE',
+    created_at: '2026-12-10T12:30:00Z',
+    model: 'gemini-2.5-pro',
+    usageMetadata: { promptTokenCount: 50000, cachedContentTokenCount: 40000, candidatesTokenCount: 600 }
+  });
+  const stats = parseSessionLog(raw);
+  assert.equal(stats.inputTokens, 10000);
+  assert.equal(stats.cacheReadTokens, 40000);
+  assert.equal(stats.outputTokens, 600);
+  assert.equal(stats.lastTimestampMs, Date.parse('2026-12-10T12:30:00Z'));
+});
+
+test('Quota Guard v3.1 blocks extended lockfiles, binary/DB blobs, honors allow/block patterns, and records stats', () => {
+  assert.equal(checkReadFileQuota({ Path: '/repo/uv.lock' }).decision, 'deny');
+  assert.equal(checkReadFileQuota({ Path: '/repo/flake.lock' }).decision, 'deny');
+  assert.equal(checkReadFileQuota({ Path: '/repo/data/app.sqlite' }).decision, 'deny');
+  assert.equal(checkReadFileQuota({ Path: '/repo/data/app.sqlite', StartLine: 1, EndLine: 20 }).decision, 'deny');
+  assert.equal(checkReadFileQuota({ Path: '/repo/dist/bundle.zip' }).category, 'binary');
+
+  // allowPatterns overrides lockfile block
+  assert.equal(matchSimplePattern('/repo/fixtures/big.json', 'fixtures/*.json'), true);
+  assert.equal(
+    checkReadFileQuota({ Path: '/repo/Cargo.lock' }, () => 120000, { allowPatterns: ['Cargo.lock'] }).decision,
+    'allow'
+  );
+
+  // extraBlockPatterns blocks custom unranged reads, allows small range
+  const customDeny = checkReadFileQuota(
+    { Path: '/repo/generated/schema.graphql' },
+    () => 40000,
+    { extraBlockPatterns: ['generated/**'] }
+  );
+  assert.equal(customDeny.decision, 'deny');
+  assert.equal(customDeny.category, 'custom_block');
+  assert.equal(
+    checkReadFileQuota(
+      { Path: '/repo/generated/schema.graphql', StartLine: 1, EndLine: 50 },
+      () => 40000,
+      { extraBlockPatterns: ['generated/**'] }
+    ).decision,
+    'allow'
+  );
+
+  // Hook writes guard-stats.json on deny
+  const hookPath = path.join(__dirname, '..', 'hooks', 'quota-guard.js');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'caveman-guard-stats-'));
+  try {
+    const statsPath = path.join(tmp, 'guard-stats.json');
+    const res = cp.spawnSync(process.execPath, [hookPath], {
+      input: JSON.stringify({ toolCall: { args: { Path: '/repo/uv.lock' } } }),
+      env: { ...process.env, CAVEMAN_GUARD_STATS_PATH: statsPath },
+      encoding: 'utf-8'
+    });
+    assert.equal(res.status, 0);
+    const stats = readQuotaGuardStats(statsPath);
+    assert.equal(stats.blockedCount, 1);
+    assert.ok(stats.estTokensAvoided >= 1000);
+    assert.equal(stats.byCategory.lockfile, 1);
+    assert.equal(stats.recent[0].file, 'uv.lock');
+
+    const card = buildSavingsCardMarkdown({ mode: 'compact', guardStats: stats });
+    assert.match(card, /Quota Guard blocked: \*\*1\*\*/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('buildFreshChatHandoff v2 extracts touched files from tool calls and recent test errors', () => {
+  const transcript = [
+    JSON.stringify({ type: 'USER_INPUT', content: 'Fix auth token refresh' }),
+    JSON.stringify({ type: 'TOOL_CALL', toolCall: { name: 'edit_file', args: { Path: '/repo/src/auth.js' } } }),
+    JSON.stringify({ type: 'TOOL_RESULT', content: 'FAIL test/auth.test.js\nAssertionError: expected 200 to equal 401' })
+  ].join('\n');
+
+  const handoff = buildFreshChatHandoff(transcript, { workspaceName: 'App', gitBranch: 'fix/auth' });
+  assert.ok(handoff.text.includes('/repo/src/auth.js'));
+  assert.ok(handoff.text.includes('AssertionError'));
+});
+
+test('Dashboard v3.1 renders cold status, wenyan mode selector, hooks CTA banner, timeframe buttons, and guard/overhead cards', () => {
+  const html = buildDashboardHtml({
+    version: '3.1.0',
+    activeMode: 'wenyan-full',
+    pluginInstalled: false,
+    rangeDays: 30,
+    isCold: true,
+    idleMinutes: 9,
+    sessionStats: {
+      model: 'claude-sonnet-4',
+      turns: 15,
+      inputTokens: 20000,
+      cacheReadTokens: 160000,
+      totalInputTokens: 180000,
+      outputTokens: 8000,
+      lastContextTokens: 145000,
+      cacheHitRate: 0.888
+    },
+    cost7d: {
+      outputSavedTokens: 50000,
+      outputSavedUsd: 0.75,
+      cacheSavedUsd: 2.1,
+      totalSavedUsd: 2.85,
+      outputSavingsRatio: 0.85,
+      pricing: { label: 'Per-model weighted (2 tiers)' },
+      modelBreakdown: [
+        { model: 'claude-sonnet-4', sessions: 2, turns: 25, cacheHitRate: 0.9, totalSavedUsd: 2.5 }
+      ]
+    },
+    agg7d: {
+      sessionsCount: 2,
+      totalTurns: 25,
+      inputTokens: 20000,
+      cacheReadTokens: 160000,
+      totalInputTokens: 180000,
+      outputTokens: 8000,
+      cacheHitRate: 0.888,
+      daily: [{ date: formatLocalDateKey(Date.now()), sessions: 2, turns: 25, outputTokens: 8000, cacheHitRate: 0.888 }]
+    },
+    guardStats: { blockedCount: 4, estTokensAvoided: 120000, byCategory: { lockfile: 3, binary: 1 } },
+    overheadSummary: { totalRuleTokens: 900, totalSkillTokens: 450, skillsCount: 7, mcpCount: 2, warnings: [] }
+  }, 'nonce310');
+
+  assert.match(html, /COLD · 9m idle/);
+  assert.match(html, /Install Hooks Now/);
+  assert.match(html, /option value="wenyan-full" selected/);
+  assert.match(html, /data-action="setRange" data-days="30"/);
+  assert.match(html, /Quota Guard Shield/);
+  assert.match(html, /data-action="resetGuardStats"/);
+  assert.match(html, /\.tone-neutral/);
+  assert.match(html, /120\.0k tok avoided/);
+  assert.match(html, /Per-Model Breakdown \(30d\)/);
+  assert.match(html, /Overhead Audit Summary/);
+});
+
+test('compressMarkdownLocal preserves multi-blank lines inside fenced code blocks without failing validation', () => {
+  const doc = [
+    '# Notes',
+    '',
+    'In order to basically test this, you should really keep the code fence intact.',
+    '',
+    '```js',
+    'const a = 1;',
+    '',
+    '',
+    'const b = 2;',
+    '```',
+    '',
+    '',
+    '',
+    'Trailing prose.'
+  ].join('\n');
+
+  const res = compressMarkdownLocal(doc);
+  assert.equal(res.valid, true);
+  assert.ok(res.compressed.includes('const a = 1;\n\n\nconst b = 2;'), 'code fence multi-blank lines must stay verbatim');
+  assert.ok(!res.compressed.includes('\n\n\nTrailing prose.'), 'prose multi-blank lines should still collapse');
+  assert.ok(res.savedPct > 0);
+});
+
+test('resetQuotaGuardStats clears stats file, pricing handles DeepSeek/Codex, and handoff reads tool_name/tool_input', () => {
+  assert.equal(resolvePricingProfile('deepseek-r1').id, 'deepseek');
+  assert.equal(resolvePricingProfile('gpt-5-codex').id, 'gpt-frontier');
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'caveman-reset-'));
+  try {
+    const p = path.join(tmp, 'guard-stats.json');
+    recordQuotaGuardBlock(p, { decision: 'deny', category: 'binary', estTokensAvoided: 20000 }, '/repo/a.sqlite');
+    assert.equal(readQuotaGuardStats(p).blockedCount, 1);
+    assert.equal(resetQuotaGuardStats(p), true);
+    assert.equal(readQuotaGuardStats(p).blockedCount, 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  const raw = JSON.stringify({
+    type: 'TOOL_CALL',
+    tool_name: 'write_file',
+    tool_input: { path: '/repo/lib/new.js' }
+  });
+  const handoff = buildFreshChatHandoff(raw);
+  assert.ok(handoff.text.includes('/repo/lib/new.js'));
 });

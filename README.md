@@ -98,29 +98,31 @@ Most token-saving tools only trim output text. Empirical Antigravity transcript 
 
 ---
 
-## ✨ What's Inside (v3.0)
+## ✨ What's Inside (v3.1)
 
 <p align="center">
   <img src="assets/dashboard-preview.png" alt="Antigravity Caveman Interactive Quota Dashboard" width="100%" />
 </p>
 
-- **📈 Interactive Quota Dashboard (`Caveman: Open Quota Dashboard`)**:
-  - Sleek dark Webview Dashboard with live intensity switcher pills (`lite` / `full` / `compact` / `ultra` / `nano` / `off`), 4 KPI hero cards, **7-day turns & Prompt Cache trend SVG chart**, visual **Cache-Drop Forensics** breakdown, and 1-click tool actions.
-- **💵 API-Equivalent USD Savings Estimator + Shareable Savings Card**:
-  - Maps active model families (Opus, Sonnet, Haiku, Gemini Pro/Flash, GPT) to transparent public reference rates to show estimated USD saved across output compression + Prompt Cache hits.
-  - Click **`Copy Savings Card`** to copy a clean Markdown telemetry summary ready for GitHub, X, Discord, or Reddit.
+- **📈 Interactive Quota Dashboard v2 (`Caveman: Open Quota Dashboard`)**:
+  - Sleek dark Webview Dashboard with live intensity switcher (`lite` / `full` / `compact` / `ultra` / `nano` / `wenyan-*` / `off`), **`24h` / `7d` / `30d` timeframe selector**, **Quota Guard Shield KPI** (with 1-click reset), **Per-Model Breakdown**, inline **Overhead Audit Summary**, local-timezone turns & Prompt Cache trend SVG chart, visual **Cache-Drop Forensics**, passive auto-refresh on focus, and one-click `Install Hooks Now` banner.
+- **💵 Per-Model Weighted USD Savings Estimator + Shareable Savings Card**:
+  - Weights API-equivalent USD savings per session model (Opus, Sonnet, Haiku, Gemini Pro/Flash, DeepSeek, GPT/Codex) across both output compression and Prompt Cache hits instead of applying a single model tier globally.
+  - Click **`Copy Savings Card`** to copy a clean Markdown telemetry summary (including Quota Guard blocked stats) ready for GitHub, X, Discord, or Reddit.
 - **🚀 8 Distinct Output Compression Modes + Live Mid-Chat Switching**:
   - Contradiction-free per-mode rule profiles (`lite`, `full`, `compact`, `ultra`, `nano`, `wenyan-lite`, `wenyan-full`, `wenyan-ultra`).
   - Switching intensity mid-chat applies **immediately on the next turn** via a 1-shot `PreInvocation` directive — **0 extra tokens and 0 Prompt Cache reset** when unchanged.
 - **🛡️ Native Antigravity Quota Guard (`PreToolUse`, <15 ms Node)**:
-  - Blocks unranged reads of lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `go.sum`, `Cargo.lock`), minified/map bundles (`*.min.js`, `*.map`), large data/log dumps (`>100 KB` `.log/.sql/.csv/.json/.jsonl/.xml/.svg/.har`), `>350 KB` unranged text files, and direct images in heavy sessions (`>=110k` tokens).
+  - Blocks unranged reads of lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `go.sum`, `Cargo.lock`, `uv.lock`, `flake.lock`, `Podfile.lock`, `Package.resolved`, `mix.lock`, `gradle.lockfile`, etc.), binary/archive/database blobs (`.sqlite`, `.db`, `.parquet`, `.wasm`, `.zip`, etc.), minified/map bundles (`*.min.js`, `*.map`), large data/log dumps (`>100 KB`), generated directories (`node_modules`, `.next`, `.nuxt`, `.svelte-kit`, `.venv`, `coverage`, `.turbo`, `dist`, `build`), `>350 KB` unranged text files, and direct images in heavy sessions (`>=110k` tokens).
+  - Supports user-configurable `allowPatterns` & `extraBlockPatterns` and logs block telemetry (`guard-stats.json`) into the Dashboard and Savings Card.
 - **⏱️ Zero-Token Context & Idle Cache Watchdog + 1-Shot Cold-Cache Brake (`PreInvocation`)**:
   - Reads exact live context tokens from the tail of `transcript.jsonl` (<2 ms) — **0 tokens injected to the model**.
-  - Optional **`coldCacheAction`** (`off` default | `ask` | `auto-new-chat` | `warn-only`): stops cold heavy threads (`>=120k` idle `>=4m`) **before calling the model (0 tokens burned)** and offers 3 choices: **`New Chat + Context`** (~1k local handoff via official `ConversationService/CreateConversation`), **`Compact Current Chat`**, or **`Continue Here`**.
-- **🚦 Smart Status Bar Health Hub**:
+  - Optional **`coldCacheAction`** (`off` default | `ask` | `auto-new-chat` | `warn-only`): stops cold heavy threads (`>=120k` idle `>=4m`) **before calling the model (0 tokens burned)** and offers 3 choices: **`New Chat + Context`** (~1k Smart Handoff v2 extracting goals, touched files from tool calls, recent errors, and git status via official `ConversationService/CreateConversation`), **`Compact Current Chat`**, or **`Continue Here`**.
+- **🚦 Smart Status Bar Health Hub + Right-Click Context Menus**:
   - Passively shows live context + cache health (`🦖 Caveman: compact · ~48k · 94%`, or `· ~180k · cold`) with semantic background colors (`normal`, `warning`, `error`).
+  - Right-click any `.md`/`.txt`/`.typ`/`.tex` file in Explorer to compress offline, or right-click selected code in the Editor for instant `/caveman-review`.
 - **📂 Pure-Node Offline File Compressor (<5 ms, 0 Python, 0 Tokens)**:
-  - Compresses `.md`/`.txt`/`.typ`/`.tex` docs locally with non-overwriting backups, sensitive-file guardrails, and structural preservation (YAML frontmatter, code blocks, inline backticks, URLs, paths).
+  - Compresses `.md`/`.txt`/`.typ`/`.tex` docs locally with non-overwriting backups, sensitive-file guardrails, and exact structural preservation (YAML frontmatter, code blocks including multi-blank-line fences, inline backticks, URLs, paths).
 - **🩺 Overhead Auditor & Skill Description Trimmer**:
   - Audits always-on rules, skill YAML frontmatter tokens, enabled MCP servers, duplicate skills, and slow Python hooks — plus multi-select offline trimming for bloated skill descriptions.
 
@@ -180,7 +182,7 @@ Synced automatically to `~/.gemini/config/plugins/antigravity-caveman/config.jso
 
 - `antigravityCaveman.defaultIntensity`: `lite` | `full` | `compact` | `ultra` | `nano` | `wenyan-*`
 - `antigravityCaveman.compress.mode`: `auto` | `local` (pure Node, 0 tokens) | `llm` (Python + Claude)
-- `antigravityCaveman.quotaGuard.enabled` / `maxUnrangedKB` (`350`) / `maxDataDumpKB` (`100`) / `imageGuardSessionKB` (`500`)
+- `antigravityCaveman.quotaGuard.enabled` / `maxUnrangedKB` (`350`) / `maxDataDumpKB` (`100`) / `imageGuardSessionKB` (`500`) / `allowPatterns` (`[]`) / `extraBlockPatterns` (`[]`)
 - `antigravityCaveman.watchdog.enabled` / `tier1KB` (`500`) / `tier2KB` (`1000`) / `turnWarn` (`20`) / `coldCacheAction` (`off` default | `ask` | `auto-new-chat` | `warn-only`) / `coldBrakeMinTokens` (`120000`)
 - `antigravityCaveman.statusBar.showSessionSize`: passive context + cache hit / `cold` badge on focus
 

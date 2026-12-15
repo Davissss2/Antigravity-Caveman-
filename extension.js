@@ -29,10 +29,14 @@ const {
   createHandoffConversation,
   estimateSavings,
   estimateCostMetrics,
+  estimateAggregateCostMetrics,
   formatUsd,
   buildSavingsCardMarkdown,
   buildDashboardHtml,
   auditAntigravityOverhead,
+  readQuotaGuardStats,
+  resetQuotaGuardStats,
+  getColdCacheStatus,
   isSessionCacheCold,
   formatSessionBadge,
   getSessionHealthLevel,
@@ -49,10 +53,15 @@ const AGENTS_MD           = path.join(GLOBAL_CONFIG_DIR, 'AGENTS.md');
 const GEMINI_MD           = path.join(os.homedir(), '.gemini', 'GEMINI.md');
 const GIT_MAX_BUFFER      = 10 * 1024 * 1024; // 10 MB
 const BRAKE_SIGNAL_FILE   = 'cold-brake-signal.json';
+const GUARD_STATS_FILE    = path.join(PLUGIN_DEST_DIR, 'guard-stats.json');
 const LOG_SCAN_CACHE_MS   = 5000;
+const OVERHEAD_CACHE_MS   = 15000;
 
 let statsChannel = null;
 let dashboardPanel = null;
+let dashboardRangeDays = 7;
+let dashboardRenderSeq = 0;
+let overheadCache = { data: null, ts: 0 };
 let brakeWatcher = null;
 let lastHandledBrakeId = '';
 let statusBarUpdateRunning = false;
@@ -171,6 +180,8 @@ function getExtensionConfig() {
     maxUnrangedKB: cfg.get('quotaGuard.maxUnrangedKB', 350),
     maxDataDumpKB: cfg.get('quotaGuard.maxDataDumpKB', 100),
     imageGuardSessionKB: cfg.get('quotaGuard.imageGuardSessionKB', 500),
+    quotaGuardAllowPatterns: cfg.get('quotaGuard.allowPatterns', []),
+    quotaGuardBlockPatterns: cfg.get('quotaGuard.extraBlockPatterns', []),
     watchdogEnabled: cfg.get('watchdog.enabled', true),
     watchdogTier1KB: cfg.get('watchdog.tier1KB', 500),
     watchdogTier2KB: cfg.get('watchdog.tier2KB', 1000),
@@ -213,6 +224,8 @@ function writePluginConfigFile() {
       maxUnrangedKB: extCfg.maxUnrangedKB,
       maxDataDumpKB: extCfg.maxDataDumpKB,
       imageGuardSessionKB: extCfg.imageGuardSessionKB,
+      quotaGuardAllowPatterns: Array.isArray(extCfg.quotaGuardAllowPatterns) ? extCfg.quotaGuardAllowPatterns : [],
+      quotaGuardBlockPatterns: Array.isArray(extCfg.quotaGuardBlockPatterns) ? extCfg.quotaGuardBlockPatterns : [],
       watchdogEnabled: extCfg.watchdogEnabled,
       watchdogTier1KB: extCfg.watchdogTier1KB,
       watchdogTier2KB: extCfg.watchdogTier2KB,
@@ -274,7 +287,8 @@ function autoSyncInstalledPlugin(extensionPath) {
 
     if (pluginInstalled) {
       const installed = JSON.parse(fs.readFileSync(destManifestPath, 'utf-8'));
-      const missingSubmodule = !fs.existsSync(path.join(PLUGIN_DEST_DIR, 'lib', 'quota.js'));
+      const missingSubmodule = !fs.existsSync(path.join(PLUGIN_DEST_DIR, 'lib', 'quota.js'))
+        || !fs.existsSync(path.join(PLUGIN_DEST_DIR, 'lib', 'savings.js'));
       if (installed.version !== bundled.version || missingSubmodule) {
         versionChanged = true;
         syncNativePluginFiles(extensionPath);
@@ -585,22 +599,35 @@ function runNodeLocalCompress(filePath) {
 }
 
 // ── Compress command ───────────────────────────────────────────────────────
-async function compressActiveFile(extensionPath) {
-  const editor = vscode.window.activeTextEditor;
-  if (!editor) {
-    vscode.window.showErrorMessage('❌ No active editor found.');
-    return;
-  }
-
-  if (editor.document.isDirty) {
-    const saved = await editor.document.save();
-    if (!saved) {
-      vscode.window.showWarningMessage('⚠️ Save the file before compressing.');
+async function compressActiveFile(extensionPath, targetUri) {
+  let filePath = '';
+  if (targetUri && targetUri.fsPath) {
+    filePath = targetUri.fsPath;
+    const openDoc = vscode.workspace.textDocuments.find((d) => d.fileName === filePath);
+    if (openDoc && openDoc.isDirty) {
+      const saved = await openDoc.save();
+      if (!saved) {
+        vscode.window.showWarningMessage('⚠️ Save the file before compressing.');
+        return;
+      }
+    }
+  } else {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor) {
+      vscode.window.showErrorMessage('❌ No active editor found.');
       return;
     }
+
+    if (editor.document.isDirty) {
+      const saved = await editor.document.save();
+      if (!saved) {
+        vscode.window.showWarningMessage('⚠️ Save the file before compressing.');
+        return;
+      }
+    }
+    filePath = editor.document.fileName;
   }
 
-  const filePath = editor.document.fileName;
   if (!fs.existsSync(filePath)) {
     vscode.window.showErrorMessage('❌ File does not exist on disk.');
     return;
@@ -889,8 +916,10 @@ async function findLatestSessionLogAsync(bypassCache = false) {
     }));
   }
 
-  for (const root of fallbackRoots) {
-    await scanDirAsync(root, 0);
+  if (!latestFile) {
+    for (const root of fallbackRoots) {
+      await scanDirAsync(root, 0);
+    }
   }
 
   latestLogCache = { path: latestFile, ts: Date.now() };
@@ -1006,16 +1035,16 @@ async function showStatsCommand(context) {
         channel.appendLine(`  Total output:     ${agg.outputTokens.toLocaleString()} tokens`);
         if (activeMode !== 'off' && agg.outputTokens > 0) {
           const aggSavings = estimateSavings(agg.outputTokens, activeMode);
-          const aggCost = estimateCostMetrics({
-            inputTokens: agg.inputTokens,
-            cacheReadTokens: agg.cacheReadTokens,
-            outputTokens: agg.outputTokens,
-            mode: activeMode,
-            model: stats.model
-          });
+          const aggCost = estimateAggregateCostMetrics(agg, activeMode, stats.model);
           channel.appendLine(`  Est. saved (7d):  ~${aggSavings.estSaved.toLocaleString()} output tokens`);
           channel.appendLine(`  API-equiv. saved: ~${formatUsd(aggCost.totalSavedUsd)} (${formatUsd(aggCost.outputSavedUsd)} output + ${formatUsd(aggCost.cacheSavedUsd)} cache)`);
         }
+      }
+
+      const guardStats = readQuotaGuardStats(GUARD_STATS_FILE);
+      if (guardStats.blockedCount > 0) {
+        channel.appendLine('----------------------------------------');
+        channel.appendLine(`Quota Guard blocks: ${guardStats.blockedCount} (~${guardStats.estTokensAvoided.toLocaleString()} tokens avoided)`);
       }
       channel.appendLine('========================================');
     } catch (err) {
@@ -1024,13 +1053,14 @@ async function showStatsCommand(context) {
   });
 }
 
-async function collectDashboardTelemetry(extensionPath) {
+async function collectDashboardTelemetry(extensionPath, rangeDays = dashboardRangeDays, opts = {}) {
+  const days = [1, 7, 30].includes(Number(rangeDays)) ? Number(rangeDays) : 7;
   const ruleState = getCavemanRuleState();
   const activeMode = ruleState.active ? ruleState.intensity : 'off';
   const extCfg = getExtensionConfig();
   const pluginInstalled = fs.existsSync(path.join(PLUGIN_DEST_DIR, 'hooks.json'));
 
-  let version = '3.0.0';
+  let version = '3.1.0';
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(extensionPath, 'package.json'), 'utf-8'));
     if (pkg.version) version = pkg.version;
@@ -1059,14 +1089,16 @@ async function collectDashboardTelemetry(extensionPath) {
         ? `${parts[logsIdx - 1].slice(0, 8)} (${path.basename(latestFile)})`
         : path.basename(latestFile);
 
-      const coldCheck = isSessionCacheCold(stat.mtimeMs, sessionStats.lastContextTokens);
+      const lastTurnTs = sessionStats.lastTimestampMs || stat.mtimeMs;
+      const coldCheck = getColdCacheStatus(lastTurnTs, sessionStats.lastContextTokens);
       isCold = coldCheck.cold;
       idleMinutes = coldCheck.idleMinutes;
     } catch (_) { /* ignore */ }
   }
 
   const brainDir = path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
-  const agg7d = await aggregateRecentSessionsAsync(brainDir, 7, 50);
+  const maxSessions = days >= 30 ? 150 : 50;
+  const agg7d = await aggregateRecentSessionsAsync(brainDir, days, maxSessions);
 
   const modelHint = sessionStats ? sessionStats.model : 'unknown';
   const costSession = sessionStats
@@ -1079,38 +1111,64 @@ async function collectDashboardTelemetry(extensionPath) {
       })
     : null;
   const cost7d = agg7d && agg7d.sessionsCount > 0
-    ? estimateCostMetrics({
-        inputTokens: agg7d.inputTokens,
-        cacheReadTokens: agg7d.cacheReadTokens,
-        outputTokens: agg7d.outputTokens,
-        mode: activeMode,
-        model: modelHint
-      })
+    ? estimateAggregateCostMetrics(agg7d, activeMode, modelHint)
     : null;
+
+  const guardStats = readQuotaGuardStats(GUARD_STATS_FILE);
+  let overheadSummary = null;
+  const nowMs = Date.now();
+  if (!opts.bypassOverheadCache && overheadCache.data && (nowMs - overheadCache.ts) < OVERHEAD_CACHE_MS) {
+    overheadSummary = overheadCache.data;
+  } else {
+    try {
+      const audit = auditAntigravityOverhead({
+        configDir: GLOBAL_CONFIG_DIR,
+        agentsSkillsDir: path.join(os.homedir(), '.agents', 'skills'),
+        workspacePath: getWorkspacePath(),
+        mcpConfigPaths: [
+          path.join(os.homedir(), '.gemini', 'antigravity', 'mcp_config.json'),
+          path.join(GLOBAL_CONFIG_DIR, 'mcp_config.json')
+        ]
+      });
+      overheadSummary = {
+        totalRuleTokens: audit.totalRuleTokens,
+        totalSkillTokens: audit.totalSkillTokens,
+        skillsCount: audit.skills.length,
+        mcpCount: audit.mcpServers.length,
+        warnings: audit.warnings
+      };
+      overheadCache = { data: overheadSummary, ts: nowMs };
+    } catch (_) { /* ignore */ }
+  }
 
   return {
     version,
     activeMode,
     coldCacheAction: extCfg.coldCacheAction,
     pluginInstalled,
+    rangeDays: days,
     sessionLabel,
     sessionStats,
     drops,
     agg7d,
     costSession,
     cost7d,
+    guardStats,
+    overheadSummary,
     isCold,
     idleMinutes
   };
 }
 
 async function copySavingsCardCommand(extensionPath) {
-  const data = await collectDashboardTelemetry(extensionPath);
+  const data = await collectDashboardTelemetry(extensionPath, dashboardRangeDays);
   const card = buildSavingsCardMarkdown({
     mode: data.activeMode,
+    rangeDays: data.rangeDays,
     sessionStats: data.sessionStats,
     agg7d: data.agg7d,
-    costMetrics: (data.agg7d && data.agg7d.sessionsCount > 0) ? data.cost7d : data.costSession
+    costMetrics: (data.agg7d && data.agg7d.sessionsCount > 0) ? data.cost7d : data.costSession,
+    guardStats: data.guardStats
   });
   await vscode.env.clipboard.writeText(card);
   vscode.window.showInformationMessage('📋 Savings Card copied to clipboard! Ready to paste in GitHub, X, Discord, or Reddit.');
@@ -1142,26 +1200,34 @@ async function openDashboardCommand(context, bar) {
         removeFromAgentsMd();
         await updateStatusBar(bar, { force: true });
         await renderDashboard(context.extensionPath);
+      } else if (msg.action === 'setRange' && [1, 7, 30].includes(Number(msg.days))) {
+        dashboardRangeDays = Number(msg.days);
+        await renderDashboard(context.extensionPath);
+      } else if (msg.action === 'resetGuardStats') {
+        resetQuotaGuardStats(GUARD_STATS_FILE);
+        await renderDashboard(context.extensionPath);
       } else if (msg.action === 'copySavingsCard') {
         await copySavingsCardCommand(context.extensionPath);
       } else if (msg.action === 'runCommand' && typeof msg.command === 'string' && msg.command.startsWith('caveman.')) {
         await vscode.commands.executeCommand(msg.command);
-        await renderDashboard(context.extensionPath);
+        await renderDashboard(context.extensionPath, { bypassOverheadCache: true });
       } else if (msg.action === 'refresh') {
-        await renderDashboard(context.extensionPath);
+        await renderDashboard(context.extensionPath, { bypassOverheadCache: true });
       } else if (msg.action === 'openExternal' && typeof msg.url === 'string' && /^https:\/\//i.test(msg.url)) {
         await vscode.env.openExternal(vscode.Uri.parse(msg.url));
       }
     }, null, context.subscriptions);
   }
 
-  await renderDashboard(context.extensionPath);
+  await renderDashboard(context.extensionPath, { bypassOverheadCache: true });
 }
 
-async function renderDashboard(extensionPath) {
+async function renderDashboard(extensionPath, opts = {}) {
   if (!dashboardPanel) return;
+  const seq = ++dashboardRenderSeq;
   const nonce = crypto.randomBytes(16).toString('hex');
-  const data = await collectDashboardTelemetry(extensionPath);
+  const data = await collectDashboardTelemetry(extensionPath, dashboardRangeDays, opts);
+  if (!dashboardPanel || seq !== dashboardRenderSeq) return;
   dashboardPanel.webview.html = buildDashboardHtml(data, nonce);
 }
 
@@ -1518,6 +1584,33 @@ async function auditOverheadCommand(context) {
   });
 }
 
+async function maybeShowHooksOnboarding(context, bar) {
+  try {
+    if (!context || !context.globalState) return;
+    const key = 'caveman.onboardingHooksPrompted';
+    if (context.globalState.get(key)) return;
+    const pluginInstalled = fs.existsSync(path.join(PLUGIN_DEST_DIR, 'hooks.json'));
+    if (pluginInstalled) {
+      await context.globalState.update(key, true);
+      return;
+    }
+    await context.globalState.update(key, true);
+    const choice = await vscode.window.showInformationMessage(
+      '🦖 Antigravity Caveman: Install native Quota Guard & Watchdog hooks for automatic lockfile blocking, Prompt Cache protection, and live mode switching?',
+      'Install Hooks (Recommended)',
+      'Open Dashboard'
+    );
+    if (choice === 'Install Hooks (Recommended)') {
+      installNativePluginCommand(context);
+      await updateStatusBar(bar, { force: true });
+    } else if (choice === 'Open Dashboard') {
+      await openDashboardCommand(context, bar);
+    }
+  } catch (_) {
+    // Ignore onboarding notification errors
+  }
+}
+
 // ── Activate extension ─────────────────────────────────────────────────────
 function activate(context) {
   autoSyncInstalledPlugin(context.extensionPath);
@@ -1529,10 +1622,15 @@ function activate(context) {
   context.subscriptions.push(bar);
   updateStatusBar(bar, { force: true }).catch(() => {});
 
-  // Keep status bar synced when AGENTS.md is changed in another window or CLI
+  // Keep status bar & visible dashboard synced when window regains focus
   context.subscriptions.push(
     vscode.window.onDidChangeWindowState((state) => {
-      if (state.focused) updateStatusBar(bar).catch(() => {});
+      if (state.focused) {
+        updateStatusBar(bar).catch(() => {});
+        if (dashboardPanel && dashboardPanel.visible) {
+          renderDashboard(context.extensionPath).catch(() => {});
+        }
+      }
     })
   );
 
@@ -1575,8 +1673,8 @@ function activate(context) {
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand('caveman.compressActiveFile', () => {
-      return compressActiveFile(context.extensionPath);
+    vscode.commands.registerCommand('caveman.compressActiveFile', (uri) => {
+      return compressActiveFile(context.extensionPath, uri);
     })
   );
 
@@ -1621,6 +1719,7 @@ function activate(context) {
   );
 
   startColdBrakeWatcher(context);
+  maybeShowHooksOnboarding(context, bar).catch(() => {});
 }
 
 function deactivate() {

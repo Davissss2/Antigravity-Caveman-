@@ -6,3 +6,5 @@ __pycache__/
 *.pyc
 *.pyo
 .env
+guard-stats.json
+cold-brake-signal.json

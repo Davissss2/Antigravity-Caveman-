@@ -45,8 +45,9 @@ Keep user's language by default. User write Portuguese → reply Portuguese cave
 
 ## Configure in Antigravity IDE
 
-- Click Status Bar `Caveman: <mode>` -> change intensity, audit overhead, show stats, or install/update Quota Guard plugin.
-- VS Code / Antigravity Settings (`antigravityCaveman.*`): `defaultIntensity`, `compress.mode` (`auto|local|llm`), `quotaGuard.*`, `watchdog.*`, `statusBar.showSessionSize`.
+- Click Status Bar `Caveman: <mode>` -> Open Quota Dashboard, change intensity, Copy Savings Card, Copy Fresh-Chat Handoff, audit overhead, show stats, or install/update Quota Guard plugin.
+- Right-click `.md`/`.txt`/`.typ`/`.tex` in Explorer to compress offline; right-click selected code in Editor for `/caveman-review`.
+- VS Code / Antigravity Settings (`antigravityCaveman.*`): `defaultIntensity`, `compress.mode` (`auto|local|llm`), `quotaGuard.*` (incl. `allowPatterns` / `extraBlockPatterns`), `watchdog.*` (`coldCacheAction`), `statusBar.showSessionSize`.
 - Settings auto-sync to `~/.gemini/config/plugins/antigravity-caveman/config.json`.
 
 ## More

@@ -2,7 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { checkReadFileQuota, isImageFilePath } = require('../lib/quota');
+const { checkReadFileQuota, isImageFilePath, recordQuotaGuardBlock } = require('../lib/quota');
 const { loadPluginConfig } = require('../lib/config');
 const { readTailSessionMetrics } = require('../lib/transcript');
 
@@ -68,10 +68,15 @@ async function main() {
     maxDataDumpBytes: maxDataDumpKb * 1024,
     imageGuardSessionBytes: imageGuardKb * 1024,
     transcriptSizeBytes,
-    contextTokens: tailMetrics ? tailMetrics.lastContextTokens : null
+    contextTokens: tailMetrics ? tailMetrics.lastContextTokens : null,
+    allowPatterns: cfg.quotaGuardAllowPatterns,
+    extraBlockPatterns: cfg.quotaGuardBlockPatterns
   });
 
   if (verdict.decision === 'deny') {
+    const statsPath = process.env.CAVEMAN_GUARD_STATS_PATH
+      || path.join(__dirname, '..', 'guard-stats.json');
+    recordQuotaGuardBlock(statsPath, verdict, targetPath);
     process.stdout.write(JSON.stringify({
       decision: 'deny',
       reason: verdict.reason
