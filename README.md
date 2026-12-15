@@ -183,7 +183,7 @@ Synced automatically to `~/.gemini/config/plugins/antigravity-caveman/config.jso
 - `antigravityCaveman.defaultIntensity`: `lite` | `full` | `compact` | `ultra` | `nano` | `wenyan-*`
 - `antigravityCaveman.compress.mode`: `auto` | `local` (pure Node, 0 tokens) | `llm` (Python + Claude)
 - `antigravityCaveman.quotaGuard.enabled` / `maxUnrangedKB` (`350`) / `maxDataDumpKB` (`100`) / `imageGuardSessionKB` (`500`) / `allowPatterns` (`[]`) / `extraBlockPatterns` (`[]`)
-- `antigravityCaveman.watchdog.enabled` / `tier1KB` (`500`) / `tier2KB` (`1000`) / `turnWarn` (`20`) / `coldCacheAction` (`off` default | `ask` | `auto-new-chat` | `warn-only`) / `coldBrakeMinTokens` (`120000`)
+- `antigravityCaveman.watchdog.enabled` / `verbosity` (`quiet` default | `off` | `verbose`) / `tier1KB` (`700`) / `tier2KB` (`1150`) / `turnWarn` (`30`) / `coldCacheAction` (`off` default | `ask` | `auto-new-chat` | `warn-only`) / `coldBrakeMinTokens` (`120000`)
 - `antigravityCaveman.statusBar.showSessionSize`: passive context + cache hit / `cold` badge on focus
 
 Environment overrides (`CAVEMAN_QUOTA_GUARD=0`, `CAVEMAN_MAX_UNRANGED_KB`, `CAVEMAN_MAX_DATADUMP_KB`, `CAVEMAN_IMAGE_GUARD_KB`, `CAVEMAN_WATCHDOG=0`) take precedence over `config.json`.

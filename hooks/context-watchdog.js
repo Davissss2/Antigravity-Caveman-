@@ -6,7 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { evaluateWatchdog, pruneStaleWatchdogStates } = require('../lib/watchdog');
 const { evaluateModeSync, parseIntensity } = require('../lib/modes');
-const { loadPluginConfig, normalizeColdCacheAction } = require('../lib/config');
+const { loadPluginConfig, normalizeColdCacheAction, normalizeWatchdogVerbosity } = require('../lib/config');
 const {
   readTailSessionMetrics,
   readTailText,
@@ -190,6 +190,10 @@ async function main() {
     || Number(cfg.coldBrakeMinTokens)
     || 120000;
 
+  const watchdogVerbosity = normalizeWatchdogVerbosity(
+    process.env.CAVEMAN_WATCHDOG_VERBOSITY || cfg.watchdogVerbosity
+  );
+
   const result = evaluateWatchdog(payload, prevState, (filePath) => {
     try {
       return fs.statSync(filePath).size;
@@ -197,9 +201,10 @@ async function main() {
       return null;
     }
   }, {
-    tier1Bytes: (Number(cfg.watchdogTier1KB) || 500) * 1024,
-    tier2Bytes: (Number(cfg.watchdogTier2KB) || 1000) * 1024,
-    turnWarn: Number(cfg.watchdogTurnWarn) || 20,
+    tier1Bytes: (Number(cfg.watchdogTier1KB) || 700) * 1024,
+    tier2Bytes: (Number(cfg.watchdogTier2KB) || 1150) * 1024,
+    turnWarn: Number(cfg.watchdogTurnWarn) || 30,
+    verbosity: watchdogVerbosity,
     metrics: tailMetrics,
     activeIntensity,
     coldCacheAction,
@@ -223,6 +228,7 @@ async function main() {
     || Boolean(mergedState.cacheDropWarned) !== Boolean(prevState.cacheDropWarned)
     || Boolean(mergedState.coldCacheWarned) !== Boolean(prevState.coldCacheWarned)
     || Number(mergedState.coldBrakeLastTs || 0) !== Number(prevState.coldBrakeLastTs || 0)
+    || Number(mergedState.lastAlertInvocation || 0) !== Number(prevState.lastAlertInvocation || 0)
     || Number(mergedState.lastContextTokens || 0) !== Number(prevState.lastContextTokens || 0)
     || mergedState.lastIntensity !== prevState.lastIntensity
     || Number(mergedState.agentsMtimeMs || 0) !== Number(prevState.agentsMtimeMs || 0)

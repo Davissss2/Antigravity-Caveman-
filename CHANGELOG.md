@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.1.1
+
+- **Quiet-by-Default Watchdog (`antigravityCaveman.watchdog.verbosity`, `lib/watchdog.js`, `extension.js`, `lib/dashboard.js`)**:
+  - Eliminated mid-chat banner spam during autonomous agent loops: new default **`quiet`** emits at most **1 single-line critical alert** above `~255k` tokens (no Tier 1 or Cache Drop banners cluttering the chat; Status Bar and Dashboard still show live health passively).
+  - Added 3 modes (`quiet` default | `off` zero inline chat banners | `verbose` full Tier 1/Tier 2/Cache Drop alerts with an 8-step anti-spam cooldown), configurable in 1 click from the Status Bar menu (`🔕 Watchdog Alerts`) or Dashboard (`Watchdog: quiet`).
+  - Raised default Watchdog thresholds (`tier1KB: 700` ~155k, `tier2KB: 1150` ~255k, `turnWarn: 30`) to match modern large-context sessions.
+
 ## 3.1.0
 
 - **Critical Dashboard & Telemetry Fixes (`extension.js`, `lib/transcript.js`, `lib/savings.js`, `lib/compress.js`)**:

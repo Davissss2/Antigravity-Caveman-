@@ -309,7 +309,7 @@ test('isSessionCacheCold and analyzeSessionCacheDrops detect idle TTL and model 
       metrics: { fileSizeBytes: 200 * 1024, lastContextTokens: 100000, lastCacheHitRate: 0.90, lastTimestampMs: Date.parse('2026-12-01T08:04:00Z') }
     }
   );
-  assert.ok(coldWatch.userMarkdown && coldWatch.userMarkdown.includes('Idle Cache Alert'));
+  assert.ok(coldWatch.userMarkdown && coldWatch.userMarkdown.includes('Idle Cache'));
   assert.equal(coldWatch.terminate, false);
   assert.equal(coldWatch.nextState.coldCacheWarned, true);
 
@@ -384,7 +384,7 @@ test('isSessionCacheCold and analyzeSessionCacheDrops detect idle TTL and model 
     }
   );
   assert.equal(warnOnly.terminate, false);
-  assert.ok(warnOnly.userMarkdown && warnOnly.userMarkdown.includes('Idle Cache Alert'));
+  assert.ok(warnOnly.userMarkdown && warnOnly.userMarkdown.includes('Idle Cache'));
 
   // off disables both brake and idle alert completely
   const offMode = evaluateWatchdog(
@@ -485,46 +485,79 @@ test('capDiffOutput keeps short diffs intact and caps huge diffs with stat heade
   assert.ok(big.text.length <= 4200);
 });
 
-test('evaluateWatchdog warns once per tier, uses real context tokens, and detects cache drops', () => {
-  const low = evaluateWatchdog({ transcriptPath: 't.jsonl', invocationNum: 5 }, { lastTier: 0 }, () => 100 * 1024);
+test('evaluateWatchdog quiet default suppresses Tier 1/Cache Drop spam and verbose mode supports tiers + cooldown', () => {
+  // Default 'quiet' mode: stays completely silent at Tier 1 (~175k) and on Cache Drop (<35%)
+  const quietTier1 = evaluateWatchdog(
+    { transcriptPath: 't.jsonl', invocationNum: 12 },
+    { lastTier: 0 },
+    () => 750 * 1024,
+    { metrics: { fileSizeBytes: 750 * 1024, lastContextTokens: 175000, lastCacheHitRate: 0.12 } }
+  );
+  assert.equal(quietTier1.userMarkdown, null);
+  assert.equal(quietTier1.nextState.lastTier, 0);
+
+  // Default 'quiet' mode fires a single concise 1-line banner only at critical Tier 2 (~260k)
+  const quietTier2 = evaluateWatchdog(
+    { transcriptPath: 't.jsonl', invocationNum: 15 },
+    quietTier1.nextState,
+    () => 1200 * 1024,
+    { metrics: { fileSizeBytes: 1200 * 1024, lastContextTokens: 265000, lastCacheHitRate: 0.90 } }
+  );
+  assert.ok(quietTier2.userMarkdown && quietTier2.userMarkdown.includes('/compact'));
+  assert.equal(quietTier2.userMarkdown.includes('\n'), false);
+  assert.equal(quietTier2.nextState.lastTier, 2);
+
+  // 'off' mode never emits inline chat banners even at >300k
+  const offMode = evaluateWatchdog(
+    { transcriptPath: 't.jsonl', invocationNum: 20 },
+    { lastTier: 0 },
+    () => 1500 * 1024,
+    { verbosity: 'off', metrics: { fileSizeBytes: 1500 * 1024, lastContextTokens: 320000, lastCacheHitRate: 0.10 } }
+  );
+  assert.equal(offMode.userMarkdown, null);
+
+  // 'verbose' mode emits Tier 1, Tier 2, and Cache Drop alerts with cooldown protection
+  const low = evaluateWatchdog({ transcriptPath: 't.jsonl', invocationNum: 5 }, { lastTier: 0 }, () => 100 * 1024, { verbosity: 'verbose' });
   assert.equal(low.userMarkdown, null);
   assert.equal(low.nextState.lastTier, 0);
 
-  const tier1 = evaluateWatchdog({ transcriptPath: 't.jsonl', invocationNum: 12 }, { lastTier: 0 }, () => 600 * 1024);
+  const tier1 = evaluateWatchdog({ transcriptPath: 't.jsonl', invocationNum: 12 }, { lastTier: 0 }, () => 800 * 1024, { verbosity: 'verbose' });
   assert.ok(tier1.userMarkdown && tier1.userMarkdown.includes('/compact'));
   assert.equal(tier1.nextState.lastTier, 1);
 
-  const repeat1 = evaluateWatchdog({ transcriptPath: 't.jsonl', invocationNum: 13 }, tier1.nextState, () => 700 * 1024);
-  assert.equal(repeat1.userMarkdown, null);
+  // Cooldown blocks back-to-back banner 2 invocations later
+  const cooled = evaluateWatchdog({ transcriptPath: 't.jsonl', invocationNum: 14 }, tier1.nextState, () => 1300 * 1024, { verbosity: 'verbose' });
+  assert.equal(cooled.userMarkdown, null);
 
-  const tier2 = evaluateWatchdog({ transcriptPath: 't.jsonl', invocationNum: 18 }, tier1.nextState, () => 1200 * 1024);
-  assert.ok(tier2.userMarkdown && tier2.userMarkdown.includes('High'));
+  // After cooldown passes, Tier 2 fires once
+  const tier2 = evaluateWatchdog({ transcriptPath: 't.jsonl', invocationNum: 22 }, tier1.nextState, () => 1300 * 1024, { verbosity: 'verbose' });
+  assert.ok(tier2.userMarkdown && tier2.userMarkdown.includes('/compact'));
   assert.equal(tier2.nextState.lastTier, 2);
 
-  // Cache drop warning fires once when hit rate < 35% on >=20k context after turn 3
+  // Cache drop warning fires once in verbose mode when hit rate < 35% on >=20k context after turn 3
   const cacheDrop = evaluateWatchdog(
     { transcriptPath: 't.jsonl', invocationNum: 4 },
     { lastTier: 0, cacheDropWarned: false },
     () => 80 * 1024,
-    { metrics: { fileSizeBytes: 80 * 1024, lastContextTokens: 45000, lastCacheHitRate: 0.15 } }
+    { verbosity: 'verbose', metrics: { fileSizeBytes: 80 * 1024, lastContextTokens: 45000, lastCacheHitRate: 0.15 } }
   );
-  assert.ok(cacheDrop.userMarkdown && cacheDrop.userMarkdown.includes('Cache Watchdog'));
+  assert.ok(cacheDrop.userMarkdown && cacheDrop.userMarkdown.includes('Caveman Cache'));
   assert.equal(cacheDrop.nextState.cacheDropWarned, true);
 
   const cacheDropRepeat = evaluateWatchdog(
-    { transcriptPath: 't.jsonl', invocationNum: 5 },
+    { transcriptPath: 't.jsonl', invocationNum: 15 },
     cacheDrop.nextState,
     () => 90 * 1024,
-    { metrics: { fileSizeBytes: 90 * 1024, lastContextTokens: 48000, lastCacheHitRate: 0.10 } }
+    { verbosity: 'verbose', metrics: { fileSizeBytes: 90 * 1024, lastContextTokens: 48000, lastCacheHitRate: 0.10 } }
   );
   assert.equal(cacheDropRepeat.userMarkdown, null);
 
-  // Suggests compact/ultra when running full in heavy session
+  // Suggests compact/ultra when running full in verbose mode
   const withModeHint = evaluateWatchdog(
     { transcriptPath: 't.jsonl', invocationNum: 12 },
     { lastTier: 0 },
-    () => 600 * 1024,
-    { activeIntensity: 'full' }
+    () => 800 * 1024,
+    { verbosity: 'verbose', activeIntensity: 'full' }
   );
   assert.ok(withModeHint.userMarkdown && withModeHint.userMarkdown.includes('`compact`'));
 });
@@ -843,7 +876,7 @@ test('evaluateWatchdog resets warnings after compaction and pruneStaleWatchdogSt
     { transcriptPath: 't.jsonl', invocationNum: 25 },
     { lastTier: 0 },
     () => 1200 * 1024,
-    { metrics: { fileSizeBytes: 1200 * 1024, lastContextTokens: 240000, lastCacheHitRate: 0.9 } }
+    { metrics: { fileSizeBytes: 1200 * 1024, lastContextTokens: 265000, lastCacheHitRate: 0.9 } }
   );
   assert.equal(tier2.nextState.lastTier, 2);
 
@@ -857,12 +890,12 @@ test('evaluateWatchdog resets warnings after compaction and pruneStaleWatchdogSt
   assert.equal(afterCompact.nextState.lastTier, 0);
   assert.equal(afterCompact.userMarkdown, null);
 
-  // Growing back past tier1 fires warning again
+  // Growing back past tier1 fires warning again in verbose mode
   const regrown = evaluateWatchdog(
     { transcriptPath: 't.jsonl', invocationNum: 30 },
     afterCompact.nextState,
     () => 1400 * 1024,
-    { metrics: { fileSizeBytes: 1400 * 1024, lastContextTokens: 130000, lastCacheHitRate: 0.9 } }
+    { verbosity: 'verbose', metrics: { fileSizeBytes: 1400 * 1024, lastContextTokens: 170000, lastCacheHitRate: 0.9 } }
   );
   assert.equal(regrown.nextState.lastTier, 1);
   assert.ok(regrown.userMarkdown && regrown.userMarkdown.includes('/compact'));

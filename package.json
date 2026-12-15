@@ -2,7 +2,7 @@
   "name": "antigravity-caveman",
   "displayName": "🦖 Antigravity Caveman",
   "description": "Cut 45–70% of real AI quota burn in Antigravity IDE — token compression, live Prompt Cache Dashboard, USD savings estimator, Quota Guard hooks, and 0-token Cold-Cache Brake",
-  "version": "3.1.0",
+  "version": "3.1.1",
   "publisher": "Davissss2",
   "license": "MIT",
   "homepage": "https://github.com/Davissss2/Antigravity-Caveman-#readme",
@@ -83,6 +83,10 @@
       {
         "command": "caveman.copyHandoff",
         "title": "🔄 Caveman: Copy Fresh-Chat Handoff"
+      },
+      {
+        "command": "caveman.configureWatchdog",
+        "title": "🔕 Caveman: Configure Watchdog Alerts"
       },
       {
         "command": "caveman.configureColdCache",
@@ -172,23 +176,29 @@
           "default": true,
           "description": "Enable zero-token PreInvocation Context Watchdog (/compact reminder via user_markdown)."
         },
+        "antigravityCaveman.watchdog.verbosity": {
+          "type": "string",
+          "enum": ["quiet", "off", "verbose"],
+          "default": "quiet",
+          "description": "Inline chat alert level: 'quiet' (default: max 1 single-line alert at critical >255k context), 'off' (zero inline chat banners; Status Bar/Dashboard only), or 'verbose' (Tier 1, Tier 2, and Cache Drop alerts with cooldown)."
+        },
         "antigravityCaveman.watchdog.tier1KB": {
           "type": "number",
-          "default": 500,
+          "default": 700,
           "minimum": 100,
-          "description": "Transcript log size (KB) triggering first /compact recommendation."
+          "description": "Transcript log size (KB) triggering Tier 1 /compact recommendation (verbose mode only)."
         },
         "antigravityCaveman.watchdog.tier2KB": {
           "type": "number",
-          "default": 1000,
+          "default": 1150,
           "minimum": 200,
-          "description": "Transcript log size (KB) triggering high-priority /compact warning."
+          "description": "Transcript log size (KB) triggering critical /compact reminder (~255k tokens)."
         },
         "antigravityCaveman.watchdog.turnWarn": {
           "type": "number",
-          "default": 20,
+          "default": 30,
           "minimum": 5,
-          "description": "Invocation count triggering first /compact recommendation."
+          "description": "Invocation count triggering Tier 1 /compact recommendation (verbose mode only)."
         },
         "antigravityCaveman.watchdog.coldCacheAction": {
           "type": "string",

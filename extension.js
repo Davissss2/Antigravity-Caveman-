@@ -183,9 +183,10 @@ function getExtensionConfig() {
     quotaGuardAllowPatterns: cfg.get('quotaGuard.allowPatterns', []),
     quotaGuardBlockPatterns: cfg.get('quotaGuard.extraBlockPatterns', []),
     watchdogEnabled: cfg.get('watchdog.enabled', true),
-    watchdogTier1KB: cfg.get('watchdog.tier1KB', 500),
-    watchdogTier2KB: cfg.get('watchdog.tier2KB', 1000),
-    watchdogTurnWarn: cfg.get('watchdog.turnWarn', 20),
+    watchdogVerbosity: cfg.get('watchdog.verbosity', 'quiet'),
+    watchdogTier1KB: cfg.get('watchdog.tier1KB', 700),
+    watchdogTier2KB: cfg.get('watchdog.tier2KB', 1150),
+    watchdogTurnWarn: cfg.get('watchdog.turnWarn', 30),
     coldCacheAction: cfg.get('watchdog.coldCacheAction', 'off'),
     coldBrakeEnabled: cfg.get('watchdog.coldBrakeEnabled', false),
     coldBrakeMinTokens: cfg.get('watchdog.coldBrakeMinTokens', 120000),
@@ -227,6 +228,7 @@ function writePluginConfigFile() {
       quotaGuardAllowPatterns: Array.isArray(extCfg.quotaGuardAllowPatterns) ? extCfg.quotaGuardAllowPatterns : [],
       quotaGuardBlockPatterns: Array.isArray(extCfg.quotaGuardBlockPatterns) ? extCfg.quotaGuardBlockPatterns : [],
       watchdogEnabled: extCfg.watchdogEnabled,
+      watchdogVerbosity: extCfg.watchdogVerbosity,
       watchdogTier1KB: extCfg.watchdogTier1KB,
       watchdogTier2KB: extCfg.watchdogTier2KB,
       watchdogTurnWarn: extCfg.watchdogTurnWarn,
@@ -431,6 +433,7 @@ async function openMenu(bar, extensionPath) {
   items.push({ label: '📝 Generate Commit Message', action: 'cmd', command: 'caveman.generateCommit' });
   items.push({ label: '🔍 Code Review', action: 'cmd', command: 'caveman.codeReview' });
   items.push({ label: '🔄 Copy Fresh-Chat Handoff', action: 'cmd', command: 'caveman.copyHandoff' });
+  items.push({ label: `🔕 Watchdog Alerts: ${extCfg.watchdogVerbosity}`, action: 'cmd', command: 'caveman.configureWatchdog' });
   items.push({ label: `❄️ Cold-Cache Action: ${extCfg.coldCacheAction}`, action: 'cmd', command: 'caveman.configureColdCache' });
   items.push({ label: '🩺 Audit Token Overhead', action: 'cmd', command: 'caveman.auditOverhead' });
   items.push({ label: '✂️ Trim Verbose Skill Descriptions', action: 'cmd', command: 'caveman.trimSkillDescriptions' });
@@ -1060,7 +1063,7 @@ async function collectDashboardTelemetry(extensionPath, rangeDays = dashboardRan
   const extCfg = getExtensionConfig();
   const pluginInstalled = fs.existsSync(path.join(PLUGIN_DEST_DIR, 'hooks.json'));
 
-  let version = '3.1.0';
+  let version = '3.1.1';
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(extensionPath, 'package.json'), 'utf-8'));
     if (pkg.version) version = pkg.version;
@@ -1144,6 +1147,7 @@ async function collectDashboardTelemetry(extensionPath, rangeDays = dashboardRan
   return {
     version,
     activeMode,
+    watchdogVerbosity: extCfg.watchdogVerbosity,
     coldCacheAction: extCfg.coldCacheAction,
     pluginInstalled,
     rangeDays: days,
@@ -1365,6 +1369,29 @@ async function runNewChatHandoffFromSignal(signal, ctxK) {
       `🔄 Handoff copied (~${handoff.estTokens} tokens vs ~${ctxK}k cold chat). Open a new chat and press Ctrl+V!`
     );
   }
+}
+
+async function configureWatchdogCommand() {
+  const current = getExtensionConfig().watchdogVerbosity || 'quiet';
+  const options = [
+    { key: 'quiet', label: '🔕 quiet — max 1 single-line critical alert (>255k ctx, default)' },
+    { key: 'off', label: '🚫 off — zero inline chat banners (Status Bar & Dashboard only)' },
+    { key: 'verbose', label: '🔔 verbose — Tier 1, Tier 2, and Cache Drop alerts (rate-limited)' }
+  ].map((o) => ({
+    label: (o.key === current ? '$(check) ' : '       ') + o.label,
+    key: o.key
+  }));
+
+  const pick = await vscode.window.showQuickPick(options, {
+    title: '🔕 Watchdog Inline Alert Level',
+    placeHolder: `Current: ${current}`
+  });
+  if (!pick) return;
+
+  const cfg = vscode.workspace.getConfiguration('antigravityCaveman');
+  await cfg.update('watchdog.verbosity', pick.key, vscode.ConfigurationTarget.Global);
+  writePluginConfigFile();
+  vscode.window.showInformationMessage(`🔕 Watchdog Alerts set to: ${pick.key}`);
 }
 
 async function configureColdCacheCommand() {
@@ -1700,6 +1727,10 @@ function activate(context) {
 
   context.subscriptions.push(
     vscode.commands.registerCommand('caveman.copyHandoff', copyHandoffCommand)
+  );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('caveman.configureWatchdog', configureWatchdogCommand)
   );
 
   context.subscriptions.push(
