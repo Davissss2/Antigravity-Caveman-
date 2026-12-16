@@ -10,6 +10,8 @@ const path = require('node:path');
 const {
   CAVEMAN_START,
   CAVEMAN_END,
+  CAVEMAN_SKILLS,
+  getSkillsForPreset,
   INTENSITIES,
   INTENSITY_PROFILES,
   SAVINGS_RATIOS,
@@ -28,7 +30,9 @@ const {
   parseAndAnalyzeSessionLog,
   parseSessionLog,
   analyzeSessionCacheDrops,
+  getCachedSessionAnalysisAsync,
   readTailSessionMetrics,
+  readTailSessionMetricsAsync,
   readTailText,
   aggregateRecentSessions,
   aggregateRecentSessionsAsync,
@@ -44,6 +48,7 @@ const {
   buildDashboardHtml,
   buildDailyChartSvg,
   isImageFilePath,
+  readCavemanIgnorePatterns,
   matchSimplePattern,
   checkReadFileQuota,
   readQuotaGuardStats,
@@ -52,7 +57,9 @@ const {
   evaluateWatchdog,
   pruneStaleWatchdogStates,
   auditAntigravityOverhead,
+  auditAntigravityOverheadAsync,
   DEFAULT_PLUGIN_CONFIG,
+  normalizeSkillsPreset,
   loadPluginConfig,
   getColdCacheStatus,
   isSessionCacheCold,
@@ -1332,4 +1339,179 @@ test('resetQuotaGuardStats clears stats file, pricing handles DeepSeek/Codex, an
   });
   const handoff = buildFreshChatHandoff(raw);
   assert.ok(handoff.text.includes('/repo/lib/new.js'));
+});
+
+test('getSkillsForPreset trims default skill catalog overhead and normalizes unknown presets', () => {
+  assert.deepEqual(getSkillsForPreset('minimal'), ['caveman']);
+  assert.deepEqual(getSkillsForPreset('core'), ['caveman', 'caveman-commit', 'caveman-review']);
+  assert.equal(getSkillsForPreset('all').length, CAVEMAN_SKILLS.length);
+  assert.equal(normalizeSkillsPreset('unknown'), 'core');
+  assert.equal(DEFAULT_PLUGIN_CONFIG.skillsPreset, 'core');
+  assert.equal(DEFAULT_PLUGIN_CONFIG.statusBarHighlightHealth, false);
+});
+
+test('Quota Guard exempts common config JSON files from 100KB dump cap and honors .cavemanignore', () => {
+  // Common config JSON >100KB but <350KB is allowed; arbitrary data JSON >100KB is blocked
+  assert.equal(checkReadFileQuota({ Path: '/repo/package.json' }, () => 140 * 1024).decision, 'allow');
+  assert.equal(checkReadFileQuota({ Path: '/repo/tsconfig.json' }, () => 140 * 1024).decision, 'allow');
+  assert.equal(checkReadFileQuota({ Path: '/repo/data-export.json' }, () => 140 * 1024).decision, 'deny');
+
+  // .cavemanignore allows project-specific files through quota-guard hook
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'caveman-ignore-'));
+  try {
+    fs.writeFileSync(path.join(tmp, '.cavemanignore'), '# allow large locale json\nlocales/*.json\n', 'utf-8');
+    const localesDir = path.join(tmp, 'locales');
+    fs.mkdirSync(localesDir, { recursive: true });
+    const bigLocale = path.join(localesDir, 'es.json');
+    fs.writeFileSync(bigLocale, 'a'.repeat(150 * 1024), 'utf-8');
+
+    const patterns = readCavemanIgnorePatterns(bigLocale, tmp);
+    assert.deepEqual(patterns, ['locales/*.json']);
+
+    const hookPath = path.join(__dirname, '..', 'hooks', 'quota-guard.js');
+    const res = cp.spawnSync(process.execPath, [hookPath], {
+      input: JSON.stringify({ toolCall: { args: { Path: bigLocale } }, workspacePath: tmp }),
+      encoding: 'utf-8'
+    });
+    assert.equal(res.status, 0);
+    assert.deepEqual(JSON.parse(res.stdout), { decision: 'allow' });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('context-watchdog suppresses modeSync user_markdown in silent/off mode and skips transcript I/O', () => {
+  const hookPath = path.join(__dirname, '..', 'hooks', 'context-watchdog.js');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'caveman-silent-wd-'));
+  try {
+    const agentsPath = path.join(tmp, 'AGENTS.md');
+    const convId = `silent-wd-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    fs.writeFileSync(agentsPath, buildCavemanBlock('compact'), 'utf-8');
+
+    const baseEnv = {
+      ...process.env,
+      CAVEMAN_AGENTS_PATH: agentsPath,
+      CAVEMAN_WATCHDOG_VERBOSITY: 'off',
+      CAVEMAN_COLD_CACHE_ACTION: 'off'
+    };
+
+    const r1 = cp.spawnSync(process.execPath, [hookPath], {
+      input: JSON.stringify({ conversationId: convId, invocationNum: 1, transcriptPath: '/nonexistent/log.jsonl' }),
+      env: baseEnv,
+      encoding: 'utf-8'
+    });
+    assert.equal(r1.status, 0);
+    assert.deepEqual(JSON.parse(r1.stdout), {});
+
+    // Switch intensity mid-chat while verbosity=off: systemMessage delivered, user_markdown omitted
+    fs.writeFileSync(agentsPath, buildCavemanBlock('ultra'), 'utf-8');
+    const r2 = cp.spawnSync(process.execPath, [hookPath], {
+      input: JSON.stringify({ conversationId: convId, invocationNum: 2, transcriptPath: '/nonexistent/log.jsonl' }),
+      env: baseEnv,
+      encoding: 'utf-8'
+    });
+    assert.equal(r2.status, 0);
+    const out2 = JSON.parse(r2.stdout);
+    assert.equal(out2.injectSteps.length, 1);
+    assert.ok(out2.injectSteps[0].systemMessage.systemMessage.includes('`ultra`'));
+    assert.equal(out2.injectSteps[0].systemMessage.metadata.user_markdown, undefined);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('async transcript tail, cached analysis, and async overhead audit match sync behavior', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'caveman-async-perf-'));
+  try {
+    const logPath = path.join(tmp, 'transcript.jsonl');
+    const line = JSON.stringify({
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-10T10:00:00Z',
+      model: 'gemini-3-pro',
+      input_tokens: 10000,
+      cache_read_tokens: 90000,
+      output_tokens: 400
+    });
+    fs.writeFileSync(logPath, `${line}\n`, 'utf-8');
+
+    const syncTail = readTailSessionMetrics(logPath);
+    const asyncTail = await readTailSessionMetricsAsync(logPath);
+    assert.deepEqual(asyncTail, syncTail);
+
+    const a1 = await getCachedSessionAnalysisAsync(logPath);
+    const a2 = await getCachedSessionAnalysisAsync(logPath);
+    assert.equal(a1, a2, 'unchanged transcript should return cached analysis object reference');
+    assert.equal(a1.stats.turns, 1);
+
+    fs.mkdirSync(path.join(tmp, 'rules'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'rules', 'r.md'), '# Rule\nKeep it short.\n', 'utf-8');
+    const syncAudit = auditAntigravityOverhead({ configDir: tmp });
+    const asyncAudit = await auditAntigravityOverheadAsync({ configDir: tmp });
+    assert.equal(asyncAudit.totalRuleTokens, syncAudit.totalRuleTokens);
+    assert.deepEqual(asyncAudit.warnings, syncAudit.warnings);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Dashboard v3.2 renders Silent Mode and Skills Preset controls and reflects silent watchdog', () => {
+  const html = buildDashboardHtml({
+    version: '3.2.0',
+    activeMode: 'compact',
+    silentMode: true,
+    skillsPreset: 'minimal',
+    watchdogVerbosity: 'quiet',
+    coldCacheAction: 'off',
+    pluginInstalled: true
+  }, 'nonce320');
+
+  assert.match(html, /Silent Mode: ON/);
+  assert.match(html, /Skills: minimal/);
+  assert.match(html, /Watchdog: silent/);
+  assert.match(html, /data-command="caveman\.toggleSilentMode"/);
+  assert.match(html, /data-command="caveman\.configureSkillsPreset"/);
+});
+
+test('context-watchdog mtime fast-path preserves mode when AGENTS.md is old and detects edits immediately', () => {
+  const hookPath = path.join(__dirname, '..', 'hooks', 'context-watchdog.js');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'caveman-mtime-'));
+  try {
+    const agentsPath = path.join(tmp, 'AGENTS.md');
+    const convId = `mtime-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    fs.writeFileSync(agentsPath, buildCavemanBlock('compact'), 'utf-8');
+    const oldDate = new Date(Date.now() - 60 * 1000);
+    fs.utimesSync(agentsPath, oldDate, oldDate);
+
+    const env = { ...process.env, CAVEMAN_AGENTS_PATH: agentsPath, CAVEMAN_COLD_CACHE_ACTION: 'off' };
+    const r1 = cp.spawnSync(process.execPath, [hookPath], {
+      input: JSON.stringify({ conversationId: convId, invocationNum: 1 }),
+      env,
+      encoding: 'utf-8'
+    });
+    assert.equal(r1.status, 0);
+    assert.deepEqual(JSON.parse(r1.stdout), {});
+
+    // Turn 2: unchanged old AGENTS.md -> mtime fast-path keeps mode silent
+    const r2 = cp.spawnSync(process.execPath, [hookPath], {
+      input: JSON.stringify({ conversationId: convId, invocationNum: 2 }),
+      env,
+      encoding: 'utf-8'
+    });
+    assert.equal(r2.status, 0);
+    assert.deepEqual(JSON.parse(r2.stdout), {});
+
+    // Turn 3: file updated -> change detected immediately
+    fs.writeFileSync(agentsPath, buildCavemanBlock('nano'), 'utf-8');
+    const r3 = cp.spawnSync(process.execPath, [hookPath], {
+      input: JSON.stringify({ conversationId: convId, invocationNum: 3 }),
+      env,
+      encoding: 'utf-8'
+    });
+    assert.equal(r3.status, 0);
+    const out3 = JSON.parse(r3.stdout);
+    assert.equal(out3.injectSteps.length, 1);
+    assert.ok(out3.injectSteps[0].systemMessage.systemMessage.includes('`nano`'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

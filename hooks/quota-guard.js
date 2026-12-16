@@ -2,9 +2,14 @@
 
 const fs = require('fs');
 const path = require('path');
-const { checkReadFileQuota, isImageFilePath, recordQuotaGuardBlock } = require('../lib/quota');
+const {
+  checkReadFileQuota,
+  isImageFilePath,
+  readCavemanIgnorePatterns,
+  matchesAnyPattern,
+  recordQuotaGuardBlock
+} = require('../lib/quota');
 const { loadPluginConfig } = require('../lib/config');
-const { readTailSessionMetrics } = require('../lib/transcript');
 
 const ALLOW_RESPONSE = '{"decision":"allow"}';
 
@@ -53,10 +58,11 @@ async function main() {
   const maxDataDumpKb = Number(process.env.CAVEMAN_MAX_DATADUMP_KB) || Number(cfg.maxDataDumpKB) || 100;
   const imageGuardKb = Number(process.env.CAVEMAN_IMAGE_GUARD_KB) || Number(cfg.imageGuardSessionKB) || 500;
 
-  // Lazy transcript read: only inspect session tail when target is an image
+  // Lazy transcript require + read: only load transcript module when target is an image
   let tailMetrics = null;
   let transcriptSizeBytes = null;
   if (payload.transcriptPath && isImageFilePath(targetPath)) {
+    const { readTailSessionMetrics } = require('../lib/transcript');
     tailMetrics = readTailSessionMetrics(payload.transcriptPath);
     transcriptSizeBytes = tailMetrics
       ? tailMetrics.fileSizeBytes
@@ -74,6 +80,13 @@ async function main() {
   });
 
   if (verdict.decision === 'deny') {
+    // Lazy .cavemanignore lookup only when initial verdict is deny (saves 6 stat syscalls on normal reads)
+    const ignorePatterns = readCavemanIgnorePatterns(targetPath, payload.workspacePath || process.cwd());
+    if (ignorePatterns.length > 0 && matchesAnyPattern(targetPath, ignorePatterns)) {
+      process.stdout.write(ALLOW_RESPONSE);
+      return;
+    }
+
     const statsPath = process.env.CAVEMAN_GUARD_STATS_PATH
       || path.join(__dirname, '..', 'guard-stats.json');
     recordQuotaGuardBlock(statsPath, verdict, targetPath);

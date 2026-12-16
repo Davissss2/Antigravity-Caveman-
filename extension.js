@@ -10,9 +10,11 @@ const crypto = require('crypto');
 const {
   CAVEMAN_START,
   CAVEMAN_SKILLS,
+  getSkillsForPreset,
   INTENSITY_LABELS,
   MAX_COMPRESS_FILE_BYTES,
   normalizeIntensity,
+  normalizeSkillsPreset,
   buildCavemanBlock,
   upsertCavemanBlock,
   removeCavemanBlock,
@@ -21,8 +23,8 @@ const {
   isSensitiveCompressPath,
   compressMarkdownLocal,
   compressSkillFrontmatter,
-  parseAndAnalyzeSessionLog,
-  readTailSessionMetrics,
+  getCachedSessionAnalysisAsync,
+  readTailSessionMetricsAsync,
   readTailText,
   aggregateRecentSessionsAsync,
   buildFreshChatHandoff,
@@ -33,7 +35,7 @@ const {
   formatUsd,
   buildSavingsCardMarkdown,
   buildDashboardHtml,
-  auditAntigravityOverhead,
+  auditAntigravityOverheadAsync,
   readQuotaGuardStats,
   resetQuotaGuardStats,
   getColdCacheStatus,
@@ -54,20 +56,41 @@ const GEMINI_MD           = path.join(os.homedir(), '.gemini', 'GEMINI.md');
 const GIT_MAX_BUFFER      = 10 * 1024 * 1024; // 10 MB
 const BRAKE_SIGNAL_FILE   = 'cold-brake-signal.json';
 const GUARD_STATS_FILE    = path.join(PLUGIN_DEST_DIR, 'guard-stats.json');
-const LOG_SCAN_CACHE_MS   = 5000;
-const OVERHEAD_CACHE_MS   = 15000;
+const LOG_SCAN_CACHE_MS   = 25000;
+const FOCUS_THROTTLE_MS   = 10000;
+const OVERHEAD_CACHE_MS   = 30000;
 
 let statsChannel = null;
 let dashboardPanel = null;
 let dashboardRangeDays = 7;
 let dashboardRenderSeq = 0;
+let lastDashboardFingerprint = '';
 let overheadCache = { data: null, ts: 0 };
 let brakeWatcher = null;
 let lastHandledBrakeId = '';
 let statusBarUpdateRunning = false;
+let lastFocusRefreshTs = 0;
 let latestLogCache = { path: null, ts: 0 };
+let cachedExtensionVersion = '';
 let cachedPythonCmd = undefined;
 let cachedClaudeBackend = undefined;
+
+function getExtensionVersion(extensionPath) {
+  if (cachedExtensionVersion) return cachedExtensionVersion;
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(extensionPath, 'package.json'), 'utf-8'));
+    if (pkg && pkg.version) {
+      cachedExtensionVersion = pkg.version;
+      return cachedExtensionVersion;
+    }
+  } catch (_) { /* ignore */ }
+  cachedExtensionVersion = '3.2.0';
+  return cachedExtensionVersion;
+}
+
+function notifyQuiet(message, timeoutMs = 3500) {
+  vscode.window.setStatusBarMessage(message, timeoutMs);
+}
 
 // ── State helpers ──────────────────────────────────────────────────────────
 function readFileSafe(filePath) {
@@ -100,13 +123,19 @@ function getIntensity() {
 }
 
 // ── File operations ────────────────────────────────────────────────────────
-function installSkills(extensionPath) {
+function installSkills(extensionPath, presetOverride) {
   if (!fs.existsSync(SKILLS_DIR)) fs.mkdirSync(SKILLS_DIR, { recursive: true });
+  const preset = normalizeSkillsPreset(presetOverride || getExtensionConfig().skillsPreset);
+  const enabledSet = new Set(getSkillsForPreset(preset));
   for (const skill of CAVEMAN_SKILLS) {
     const src  = path.join(extensionPath, 'skills', skill);
     const dest = path.join(SKILLS_DIR, skill);
-    if (fs.existsSync(src)) {
-      fs.cpSync(src, dest, { recursive: true, force: true });
+    if (enabledSet.has(skill)) {
+      if (fs.existsSync(src)) {
+        fs.cpSync(src, dest, { recursive: true, force: true });
+      }
+    } else if (fs.existsSync(dest)) {
+      fs.rmSync(dest, { recursive: true, force: true });
     }
   }
 }
@@ -175,6 +204,8 @@ function getExtensionConfig() {
   const cfg = vscode.workspace.getConfiguration('antigravityCaveman');
   return {
     defaultIntensity: normalizeIntensity(cfg.get('defaultIntensity', 'full')),
+    silentMode: Boolean(cfg.get('silentMode', false)),
+    skillsPreset: normalizeSkillsPreset(cfg.get('skills.preset', 'core')),
     compressMode: cfg.get('compress.mode', 'auto'),
     quotaGuardEnabled: cfg.get('quotaGuard.enabled', true),
     maxUnrangedKB: cfg.get('quotaGuard.maxUnrangedKB', 350),
@@ -191,7 +222,8 @@ function getExtensionConfig() {
     coldBrakeEnabled: cfg.get('watchdog.coldBrakeEnabled', false),
     coldBrakeMinTokens: cfg.get('watchdog.coldBrakeMinTokens', 120000),
     autoHandoffEnabled: cfg.get('watchdog.autoHandoffEnabled', false),
-    showSessionSize: cfg.get('statusBar.showSessionSize', true)
+    showSessionSize: cfg.get('statusBar.showSessionSize', true),
+    statusBarHighlightHealth: Boolean(cfg.get('statusBar.highlightHealth', false))
   };
 }
 
@@ -221,6 +253,9 @@ function writePluginConfigFile() {
   try {
     const extCfg = getExtensionConfig();
     const pluginCfg = {
+      silentMode: extCfg.silentMode,
+      skillsPreset: extCfg.skillsPreset,
+      statusBarHighlightHealth: extCfg.statusBarHighlightHealth,
       quotaGuardEnabled: extCfg.quotaGuardEnabled,
       maxUnrangedKB: extCfg.maxUnrangedKB,
       maxDataDumpKB: extCfg.maxDataDumpKB,
@@ -334,9 +369,10 @@ async function updateStatusBar(bar, opts = {}) {
       try {
         const latest = await findLatestSessionLogAsync(Boolean(opts.force));
         if (latest) {
-          const tail = readTailSessionMetrics(latest);
+          const tail = await readTailSessionMetricsAsync(latest);
           if (tail) {
-            isCold = isSessionCacheCold(tail.lastTimestampMs, tail.lastContextTokens);
+            const trackCold = extCfg.coldCacheAction !== 'off';
+            isCold = trackCold && isSessionCacheCold(tail.lastTimestampMs, tail.lastContextTokens);
             sessionSuffix = formatSessionBadge(tail.fileSizeBytes, tail.lastContextTokens, tail.lastCacheHitRate, isCold);
             health = getSessionHealthLevel(tail.lastContextTokens, tail.lastCacheHitRate, {
               tier1Tokens: Math.round((extCfg.watchdogTier1KB / 4.5) * 1000),
@@ -361,6 +397,7 @@ async function updateStatusBar(bar, opts = {}) {
       }
     }
 
+    const allowHighlight = extCfg.statusBarHighlightHealth && !extCfg.silentMode;
     if (ruleState.active) {
       const intensity = ruleState.intensity;
       bar.text = `🦖 Caveman: ${intensity}${sessionSuffix}`;
@@ -368,9 +405,9 @@ async function updateStatusBar(bar, opts = {}) {
         ? '\nHigh context or low cache hit — run /compact or start a new chat.'
         : (health === 'warning' ? '\nSession growing — consider /compact soon.' : '');
       bar.tooltip = `Caveman Mode ACTIVE (${intensity})${detailLine}${healthHint}\nClick to open menu.`;
-      if (health === 'critical') {
+      if (allowHighlight && health === 'critical') {
         bar.backgroundColor = new vscode.ThemeColor('statusBarItem.errorBackground');
-      } else if (health === 'warning') {
+      } else if (allowHighlight && health === 'warning') {
         bar.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
       } else {
         bar.backgroundColor = undefined;
@@ -378,9 +415,7 @@ async function updateStatusBar(bar, opts = {}) {
     } else {
       bar.text = `👤 Caveman: off${sessionSuffix}`;
       bar.tooltip = `Caveman Mode OFF${detailLine}\nClick to activate.`;
-      bar.backgroundColor = health === 'critical'
-        ? new vscode.ThemeColor('statusBarItem.errorBackground')
-        : undefined;
+      bar.backgroundColor = undefined;
     }
   } finally {
     statusBarUpdateRunning = false;
@@ -402,22 +437,67 @@ function buildIntensityPickItems(defaultIntensity) {
 }
 
 // ── Main menu ──────────────────────────────────────────────────────────────
+async function openWenyanSubmenu(bar, extensionPath, cur) {
+  const wenyanKeys = ['wenyan-lite', 'wenyan-full', 'wenyan-ultra'];
+  const items = wenyanKeys.map((key) => ({
+    label: (key === cur ? '$(check) ' : '       ') + INTENSITY_LABELS[key],
+    intensity: key
+  }));
+  const pick = await vscode.window.showQuickPick(items, {
+    title: 'Classical Chinese (Wenyan) Modes',
+    placeHolder: 'Select Classical Chinese intensity'
+  });
+  if (!pick) return;
+  installSkills(extensionPath);
+  writeAgentsMd(pick.intensity);
+  notifyQuiet(`🦖 Caveman intensity: ${pick.intensity}`);
+  await updateStatusBar(bar, { force: true });
+}
+
+async function openSettingsSubmenu(extCfg) {
+  const items = [
+    { label: `🔇 Silent Mode: ${extCfg.silentMode ? 'ON' : 'OFF'}`, command: 'caveman.toggleSilentMode' },
+    { label: `🔕 Watchdog Alerts: ${extCfg.silentMode ? 'off (Silent Mode)' : extCfg.watchdogVerbosity}`, command: 'caveman.configureWatchdog' },
+    { label: `❄️ Cold-Cache Action: ${extCfg.coldCacheAction}`, command: 'caveman.configureColdCache' },
+    { label: `📦 Skills Preset: ${extCfg.skillsPreset}`, command: 'caveman.configureSkillsPreset' },
+    { label: 'Diagnostics & Maintenance', kind: vscode.QuickPickItemKind.Separator },
+    { label: '📊 Show Session Stats', command: 'caveman.showStats' },
+    { label: '📋 Copy Savings Card', command: 'caveman.copySavingsCard' },
+    { label: '🩺 Audit Token Overhead', command: 'caveman.auditOverhead' },
+    { label: '✂️ Trim Verbose Skill Descriptions', command: 'caveman.trimSkillDescriptions' },
+    { label: '🛡️ Install/Update Quota Guard Plugin', command: 'caveman.installPlugin' }
+  ];
+  const pick = await vscode.window.showQuickPick(items, {
+    title: '⚙️ Caveman Settings & Maintenance',
+    placeHolder: 'Choose setting or diagnostic tool'
+  });
+  if (!pick || !pick.command) return;
+  await vscode.commands.executeCommand(pick.command);
+}
+
 async function openMenu(bar, extensionPath) {
   const ruleState = getCavemanRuleState();
   const extCfg = getExtensionConfig();
+  const pluginInstalled = fs.existsSync(path.join(PLUGIN_DEST_DIR, 'hooks.json'));
   const items  = [];
 
   if (ruleState.active) {
     const cur = ruleState.intensity;
     items.push({ label: '🛑 Deactivate Caveman Mode', action: 'deactivate' });
-    items.push({ label: 'Change intensity', kind: vscode.QuickPickItemKind.Separator });
-    for (const [key, label] of Object.entries(INTENSITY_LABELS)) {
+    items.push({ label: 'Intensity', kind: vscode.QuickPickItemKind.Separator });
+    for (const key of ['lite', 'full', 'compact', 'ultra', 'nano']) {
       items.push({
-        label: (key === cur ? '$(check) ' : '       ') + label,
+        label: (key === cur ? '$(check) ' : '       ') + INTENSITY_LABELS[key],
         action: 'intensity',
         intensity: key
       });
     }
+    const isWenyan = cur.startsWith('wenyan-');
+    items.push({
+      label: (isWenyan ? '$(check) ' : '       ') + '📜 Classical Chinese (wenyan)...',
+      description: isWenyan ? cur : '3 modes',
+      action: 'wenyan'
+    });
   } else {
     items.push({
       label: `🦖 Activate Caveman Mode (default: ${extCfg.defaultIntensity})`,
@@ -427,17 +507,18 @@ async function openMenu(bar, extensionPath) {
 
   items.push({ label: 'Tools', kind: vscode.QuickPickItemKind.Separator });
   items.push({ label: '📈 Open Quota Dashboard', action: 'cmd', command: 'caveman.openDashboard' });
-  items.push({ label: '📋 Copy Savings Card', action: 'cmd', command: 'caveman.copySavingsCard' });
-  items.push({ label: '📊 Show Session Stats', action: 'cmd', command: 'caveman.showStats' });
+  items.push({ label: '🔄 Copy Fresh-Chat Handoff', action: 'cmd', command: 'caveman.copyHandoff' });
   items.push({ label: '📂 Compress Active File', action: 'cmd', command: 'caveman.compressActiveFile' });
   items.push({ label: '📝 Generate Commit Message', action: 'cmd', command: 'caveman.generateCommit' });
   items.push({ label: '🔍 Code Review', action: 'cmd', command: 'caveman.codeReview' });
-  items.push({ label: '🔄 Copy Fresh-Chat Handoff', action: 'cmd', command: 'caveman.copyHandoff' });
-  items.push({ label: `🔕 Watchdog Alerts: ${extCfg.watchdogVerbosity}`, action: 'cmd', command: 'caveman.configureWatchdog' });
-  items.push({ label: `❄️ Cold-Cache Action: ${extCfg.coldCacheAction}`, action: 'cmd', command: 'caveman.configureColdCache' });
-  items.push({ label: '🩺 Audit Token Overhead', action: 'cmd', command: 'caveman.auditOverhead' });
-  items.push({ label: '✂️ Trim Verbose Skill Descriptions', action: 'cmd', command: 'caveman.trimSkillDescriptions' });
-  items.push({ label: '🛡️ Install/Update Quota Guard Plugin', action: 'cmd', command: 'caveman.installPlugin' });
+  items.push({
+    label: '⚙️ Settings & Maintenance...',
+    description: extCfg.silentMode ? 'Silent Mode ON' : `${extCfg.watchdogVerbosity} · ${extCfg.skillsPreset}`,
+    action: 'settings'
+  });
+  if (!pluginInstalled) {
+    items.push({ label: '🛡️ Install Quota Guard Hooks (optional)', action: 'cmd', command: 'caveman.installPlugin' });
+  }
 
   const pick = await vscode.window.showQuickPick(items, {
     title: '🦖 Caveman Mode',
@@ -449,11 +530,19 @@ async function openMenu(bar, extensionPath) {
     await vscode.commands.executeCommand(pick.command);
     return;
   }
+  if (pick.action === 'wenyan') {
+    await openWenyanSubmenu(bar, extensionPath, ruleState.intensity);
+    return;
+  }
+  if (pick.action === 'settings') {
+    await openSettingsSubmenu(extCfg);
+    return;
+  }
 
   if (pick.action === 'deactivate') {
     removeSkills();
     removeFromAgentsMd();
-    vscode.window.showInformationMessage('🛑 Caveman Mode deactivated. AI back to normal.');
+    notifyQuiet('🛑 Caveman Mode deactivated.');
   } else if (pick.action === 'activate_prompt') {
     const intensityPick = await vscode.window.showQuickPick(
       buildIntensityPickItems(extCfg.defaultIntensity),
@@ -465,15 +554,11 @@ async function openMenu(bar, extensionPath) {
     if (!intensityPick) return;
     installSkills(extensionPath);
     writeAgentsMd(intensityPick.key);
-    vscode.window.showInformationMessage(`🦖 Caveman Mode activated! Intensity: ${intensityPick.key}`);
+    notifyQuiet(`🦖 Caveman Mode active (${intensityPick.key})`);
   } else if (pick.action === 'intensity') {
     installSkills(extensionPath);
     writeAgentsMd(pick.intensity);
-    const pluginInstalled = fs.existsSync(path.join(PLUGIN_DEST_DIR, 'hooks.json'));
-    const syncNote = pluginInstalled
-      ? ' (live-synced on next turn without resetting Prompt Cache prefix)'
-      : ' (start a new chat or run "Install/Update Quota Guard Plugin" for instant mid-chat switching)';
-    vscode.window.showInformationMessage(`🦖 Intensity changed to: ${pick.intensity}${syncNote}`);
+    notifyQuiet(`🦖 Caveman intensity: ${pick.intensity}`);
   }
 
   await updateStatusBar(bar, { force: true });
@@ -581,6 +666,27 @@ function getLocalBackupPath(filePath) {
   return path.join(base, `${parentName}-${dirHash}`, `${stem}.${ts}.original.md`);
 }
 
+function pruneOldTimestampedBackups(backupPath, maxKeep = 3) {
+  try {
+    const dir = path.dirname(backupPath);
+    const base = path.basename(backupPath);
+    const m = base.match(/^(.+)\.\d{4}-\d{2}-\d{2}T.+\.original\.md$/);
+    if (!m) return;
+    const prefix = `${m[1]}.`;
+    const suffix = '.original.md';
+    const virginName = `${m[1]}${suffix}`;
+    const timestamped = fs.readdirSync(dir)
+      .filter((name) => name !== virginName && name.startsWith(prefix) && name.endsWith(suffix))
+      .sort();
+    while (timestamped.length > maxKeep) {
+      const oldest = timestamped.shift();
+      try { fs.unlinkSync(path.join(dir, oldest)); } catch (_) { /* ignore */ }
+    }
+  } catch (_) {
+    // Ignore backup rotation errors
+  }
+}
+
 function runNodeLocalCompress(filePath) {
   const stat = fs.statSync(filePath);
   if (stat.size > MAX_COMPRESS_FILE_BYTES) {
@@ -597,6 +703,7 @@ function runNodeLocalCompress(filePath) {
   const backupPath = getLocalBackupPath(filePath);
   fs.mkdirSync(path.dirname(backupPath), { recursive: true });
   fs.writeFileSync(backupPath, raw, 'utf-8');
+  pruneOldTimestampedBackups(backupPath, 3);
   fs.writeFileSync(filePath, result.compressed, 'utf-8');
   return { changed: true, savedPct: result.savedPct, backupPath };
 }
@@ -665,11 +772,9 @@ async function compressActiveFile(extensionPath, targetUri) {
     try {
       const res = runNodeLocalCompress(filePath);
       if (!res.changed) {
-        vscode.window.showInformationMessage('🦖 File already compact — no changes needed.');
+        notifyQuiet('🦖 File already compact — no changes needed.');
       } else {
-        vscode.window.showInformationMessage(
-          `🦖 Compressed offline (0 tokens, -${res.savedPct}% bytes). Backup: ${res.backupPath}`
-        );
+        notifyQuiet(`🦖 Compressed offline (-${res.savedPct}% bytes, 0 tokens).`, 4500);
       }
     } catch (err) {
       vscode.window.showErrorMessage(`❌ Local compression failed: ${err.message}`);
@@ -777,7 +882,7 @@ async function generateCommitMessageCommand() {
 
     const prompt = `/caveman-commit\nGenerate a conventional commit message for the following changes:\n\n\`\`\`diff\n${capped.text}\n\`\`\``;
     await vscode.env.clipboard.writeText(prompt);
-    vscode.window.showInformationMessage(msg);
+    notifyQuiet(msg, 4000);
   } catch (err) {
     vscode.window.showErrorMessage(`❌ Failed to run git: ${err.stderr || err.message}`);
   }
@@ -793,7 +898,7 @@ async function codeReviewCommand() {
     const note = capped.truncated ? ' (Capped to 24 KB to protect context window.)' : '';
     const prompt = `/caveman-review\nReview the following changes/code:\n\n\`\`\`\n${capped.text}\n\`\`\``;
     await vscode.env.clipboard.writeText(prompt);
-    vscode.window.showInformationMessage(`${successMsg}${note}`);
+    notifyQuiet(`${successMsg}${note}`, 4000);
   };
 
   if (editor && fs.existsSync(editor.document.fileName)) {
@@ -849,8 +954,12 @@ async function codeReviewCommand() {
 async function findLatestSessionLogAsync(bypassCache = false) {
   const now = Date.now();
   if (!bypassCache && latestLogCache.ts > 0 && (now - latestLogCache.ts) < LOG_SCAN_CACHE_MS) {
-    if (!latestLogCache.path || fs.existsSync(latestLogCache.path)) {
+    if (!latestLogCache.path) return null;
+    try {
+      await fs.promises.stat(latestLogCache.path);
       return latestLogCache.path;
+    } catch (_) {
+      // Cached path gone — rescan below
     }
   }
 
@@ -959,9 +1068,8 @@ async function showStatsCommand(context) {
     }
 
     try {
-      const raw = await fs.promises.readFile(latestFile, 'utf-8');
-      // Single-pass parsing + cache drop forensics
-      const { stats, drops } = parseAndAnalyzeSessionLog(raw);
+      // Cached single-pass parsing + cache drop forensics
+      const { stats, drops } = await getCachedSessionAnalysisAsync(latestFile);
       const cachePct = stats.totalInputTokens > 0
         ? `${(stats.cacheHitRate * 100).toFixed(1)}%`
         : 'N/A';
@@ -1063,11 +1171,7 @@ async function collectDashboardTelemetry(extensionPath, rangeDays = dashboardRan
   const extCfg = getExtensionConfig();
   const pluginInstalled = fs.existsSync(path.join(PLUGIN_DEST_DIR, 'hooks.json'));
 
-  let version = '3.1.1';
-  try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(extensionPath, 'package.json'), 'utf-8'));
-    if (pkg.version) version = pkg.version;
-  } catch (_) { /* ignore */ }
+  const version = getExtensionVersion(extensionPath);
 
   let sessionStats = null;
   let drops = null;
@@ -1075,14 +1179,10 @@ async function collectDashboardTelemetry(extensionPath, rangeDays = dashboardRan
   let isCold = false;
   let idleMinutes = 0;
 
-  const latestFile = await findLatestSessionLogAsync(true);
+  const latestFile = await findLatestSessionLogAsync(Boolean(opts.forceScan));
   if (latestFile) {
     try {
-      const [raw, stat] = await Promise.all([
-        fs.promises.readFile(latestFile, 'utf-8'),
-        fs.promises.stat(latestFile)
-      ]);
-      const analyzed = parseAndAnalyzeSessionLog(raw);
+      const analyzed = await getCachedSessionAnalysisAsync(latestFile);
       sessionStats = analyzed.stats;
       drops = analyzed.drops;
 
@@ -1092,7 +1192,7 @@ async function collectDashboardTelemetry(extensionPath, rangeDays = dashboardRan
         ? `${parts[logsIdx - 1].slice(0, 8)} (${path.basename(latestFile)})`
         : path.basename(latestFile);
 
-      const lastTurnTs = sessionStats.lastTimestampMs || stat.mtimeMs;
+      const lastTurnTs = sessionStats.lastTimestampMs || analyzed.mtimeMs;
       const coldCheck = getColdCacheStatus(lastTurnTs, sessionStats.lastContextTokens);
       isCold = coldCheck.cold;
       idleMinutes = coldCheck.idleMinutes;
@@ -1124,7 +1224,7 @@ async function collectDashboardTelemetry(extensionPath, rangeDays = dashboardRan
     overheadSummary = overheadCache.data;
   } else {
     try {
-      const audit = auditAntigravityOverhead({
+      const audit = await auditAntigravityOverheadAsync({
         configDir: GLOBAL_CONFIG_DIR,
         agentsSkillsDir: path.join(os.homedir(), '.agents', 'skills'),
         workspacePath: getWorkspacePath(),
@@ -1147,6 +1247,8 @@ async function collectDashboardTelemetry(extensionPath, rangeDays = dashboardRan
   return {
     version,
     activeMode,
+    silentMode: extCfg.silentMode,
+    skillsPreset: extCfg.skillsPreset,
     watchdogVerbosity: extCfg.watchdogVerbosity,
     coldCacheAction: extCfg.coldCacheAction,
     pluginInstalled,
@@ -1175,21 +1277,29 @@ async function copySavingsCardCommand(extensionPath) {
     guardStats: data.guardStats
   });
   await vscode.env.clipboard.writeText(card);
-  vscode.window.showInformationMessage('📋 Savings Card copied to clipboard! Ready to paste in GitHub, X, Discord, or Reddit.');
+  notifyQuiet('📋 Savings Card copied to clipboard.', 4000);
 }
 
 async function openDashboardCommand(context, bar) {
   if (dashboardPanel) {
     dashboardPanel.reveal(vscode.ViewColumn.One);
   } else {
+    lastDashboardFingerprint = '';
     dashboardPanel = vscode.window.createWebviewPanel(
       'antigravityCavemanDashboard',
       '🦖 Antigravity Caveman Dashboard',
       vscode.ViewColumn.One,
-      { enableScripts: true, retainContextWhenHidden: true }
+      { enableScripts: true, retainContextWhenHidden: false }
     );
     dashboardPanel.onDidDispose(() => {
       dashboardPanel = null;
+      lastDashboardFingerprint = '';
+    }, null, context.subscriptions);
+
+    dashboardPanel.onDidChangeViewState((e) => {
+      if (e.webviewPanel.visible) {
+        renderDashboard(context.extensionPath, { forceHtml: true }).catch(() => {});
+      }
     }, null, context.subscriptions);
 
     dashboardPanel.webview.onDidReceiveMessage(async (msg) => {
@@ -1214,16 +1324,16 @@ async function openDashboardCommand(context, bar) {
         await copySavingsCardCommand(context.extensionPath);
       } else if (msg.action === 'runCommand' && typeof msg.command === 'string' && msg.command.startsWith('caveman.')) {
         await vscode.commands.executeCommand(msg.command);
-        await renderDashboard(context.extensionPath, { bypassOverheadCache: true });
+        await renderDashboard(context.extensionPath, { bypassOverheadCache: true, forceHtml: true });
       } else if (msg.action === 'refresh') {
-        await renderDashboard(context.extensionPath, { bypassOverheadCache: true });
+        await renderDashboard(context.extensionPath, { bypassOverheadCache: true, forceHtml: true, forceScan: true });
       } else if (msg.action === 'openExternal' && typeof msg.url === 'string' && /^https:\/\//i.test(msg.url)) {
         await vscode.env.openExternal(vscode.Uri.parse(msg.url));
       }
     }, null, context.subscriptions);
   }
 
-  await renderDashboard(context.extensionPath, { bypassOverheadCache: true });
+  await renderDashboard(context.extensionPath, { bypassOverheadCache: true, forceHtml: true, forceScan: true });
 }
 
 async function renderDashboard(extensionPath, opts = {}) {
@@ -1232,6 +1342,25 @@ async function renderDashboard(extensionPath, opts = {}) {
   const nonce = crypto.randomBytes(16).toString('hex');
   const data = await collectDashboardTelemetry(extensionPath, dashboardRangeDays, opts);
   if (!dashboardPanel || seq !== dashboardRenderSeq) return;
+  const fingerprint = JSON.stringify([
+    data.activeMode,
+    data.silentMode,
+    data.skillsPreset,
+    data.watchdogVerbosity,
+    data.coldCacheAction,
+    data.pluginInstalled,
+    data.rangeDays,
+    data.sessionLabel,
+    data.isCold,
+    data.idleMinutes,
+    data.sessionStats ? data.sessionStats.turns : 0,
+    data.sessionStats ? data.sessionStats.lastContextTokens : 0,
+    data.agg7d ? data.agg7d.totalTurns : 0,
+    data.guardStats ? data.guardStats.blockedCount : 0,
+    data.overheadSummary ? data.overheadSummary.totalSkillTokens : 0
+  ]);
+  if (!opts.forceHtml && fingerprint === lastDashboardFingerprint) return;
+  lastDashboardFingerprint = fingerprint;
   dashboardPanel.webview.html = buildDashboardHtml(data, nonce);
 }
 
@@ -1244,7 +1373,7 @@ async function copyHandoffCommand() {
 
   try {
     const tailLog = readTailText(latestFile, 512 * 1024);
-    const tail = readTailSessionMetrics(latestFile);
+    const tail = await readTailSessionMetricsAsync(latestFile);
     const cwd = getWorkspacePath();
     let gitBranch = '';
     let gitStatus = '';
@@ -1265,16 +1394,14 @@ async function copyHandoffCommand() {
     const ctxNote = (tail && tail.lastContextTokens > 0)
       ? ` vs ~${Math.round(tail.lastContextTokens / 1000)}k active chat`
       : '';
-    vscode.window.showInformationMessage(
-      `🔄 Fresh-Chat Handoff copied (~${handoff.estTokens} tokens${ctxNote}). Open a new chat and paste!`
-    );
+    notifyQuiet(`🔄 Fresh-Chat Handoff copied (~${handoff.estTokens} tok${ctxNote}). Paste in new chat.`, 4500);
   } catch (err) {
     vscode.window.showErrorMessage(`❌ Failed to build handoff summary: ${err.message}`);
   }
 }
 
 async function trimSkillDescriptionsCommand() {
-  const report = auditAntigravityOverhead({
+  const report = await auditAntigravityOverheadAsync({
     configDir: GLOBAL_CONFIG_DIR,
     agentsSkillsDir: path.join(os.homedir(), '.agents', 'skills'),
     workspacePath: getWorkspacePath()
@@ -1282,7 +1409,7 @@ async function trimSkillDescriptionsCommand() {
 
   const verbose = report.skills.filter((s) => s.estTokens >= 100);
   if (verbose.length === 0) {
-    vscode.window.showInformationMessage('🦖 All installed skill descriptions are already compact (<100 tok/turn).');
+    notifyQuiet('🦖 All installed skill descriptions are already compact (<100 tok/turn).');
     return;
   }
 
@@ -1314,6 +1441,7 @@ async function trimSkillDescriptionsCommand() {
         const backupPath = getLocalBackupPath(fp);
         fs.mkdirSync(path.dirname(backupPath), { recursive: true });
         fs.writeFileSync(backupPath, raw, 'utf-8');
+        pruneOldTimestampedBackups(backupPath, 3);
         fs.writeFileSync(fp, res.updated, 'utf-8');
         trimmedCount++;
         totalSaved += res.savedTokens;
@@ -1391,10 +1519,10 @@ async function configureWatchdogCommand() {
   const cfg = vscode.workspace.getConfiguration('antigravityCaveman');
   await cfg.update('watchdog.verbosity', pick.key, vscode.ConfigurationTarget.Global);
   writePluginConfigFile();
-  vscode.window.showInformationMessage(`🔕 Watchdog Alerts set to: ${pick.key}`);
+  notifyQuiet(`🔕 Watchdog Alerts: ${pick.key}`);
 }
 
-async function configureColdCacheCommand() {
+async function configureColdCacheCommand(context) {
   const current = getExtensionConfig().coldCacheAction || 'off';
   const options = [
     { key: 'off', label: '🚫 off — completely disabled (default)' },
@@ -1415,7 +1543,45 @@ async function configureColdCacheCommand() {
   const cfg = vscode.workspace.getConfiguration('antigravityCaveman');
   await cfg.update('watchdog.coldCacheAction', pick.key, vscode.ConfigurationTarget.Global);
   writePluginConfigFile();
-  vscode.window.showInformationMessage(`❄️ Cold-Cache Action set to: ${pick.key}`);
+  startColdBrakeWatcher(context);
+  notifyQuiet(`❄️ Cold-Cache Action: ${pick.key}`);
+}
+
+async function toggleSilentModeCommand(context, bar) {
+  const cfg = vscode.workspace.getConfiguration('antigravityCaveman');
+  const next = !Boolean(cfg.get('silentMode', false));
+  await cfg.update('silentMode', next, vscode.ConfigurationTarget.Global);
+  writePluginConfigFile();
+  startColdBrakeWatcher(context);
+  await updateStatusBar(bar, { force: true });
+  notifyQuiet(next ? '🔇 Caveman Silent Mode: ON' : '🔔 Caveman Silent Mode: OFF');
+}
+
+async function configureSkillsPresetCommand(extensionPath) {
+  const current = getExtensionConfig().skillsPreset || 'core';
+  const options = [
+    { key: 'minimal', label: '⚡ minimal — 1 skill (caveman only, lowest per-turn prompt overhead)' },
+    { key: 'core', label: '📦 core — 3 skills (caveman, commit, review — default)' },
+    { key: 'all', label: '🧰 all — all 7 skills (+ compress, cavecrew, help, stats)' }
+  ].map((o) => ({
+    label: (o.key === current ? '$(check) ' : '       ') + o.label,
+    key: o.key
+  }));
+
+  const pick = await vscode.window.showQuickPick(options, {
+    title: '📦 Installed Caveman Skills Preset',
+    placeHolder: `Current: ${current}`
+  });
+  if (!pick) return;
+
+  const cfg = vscode.workspace.getConfiguration('antigravityCaveman');
+  await cfg.update('skills.preset', pick.key, vscode.ConfigurationTarget.Global);
+  writePluginConfigFile();
+  if (isActive()) {
+    installSkills(extensionPath, pick.key);
+  }
+  overheadCache = { data: null, ts: 0 };
+  notifyQuiet(`📦 Skills preset: ${pick.key}`);
 }
 
 function claimBrakeSignalAtomically(signalPath) {
@@ -1496,7 +1662,9 @@ function startColdBrakeWatcher(context) {
     try { brakeWatcher.close(); } catch (_) { /* ignore */ }
     brakeWatcher = null;
   }
-  if (!fs.existsSync(PLUGIN_DEST_DIR)) return;
+  const extCfg = getExtensionConfig();
+  const needsWatcher = !extCfg.silentMode && (extCfg.coldCacheAction === 'ask' || extCfg.coldCacheAction === 'auto-new-chat');
+  if (!needsWatcher || !fs.existsSync(PLUGIN_DEST_DIR)) return;
   const signalPath = path.join(PLUGIN_DEST_DIR, BRAKE_SIGNAL_FILE);
   try {
     let debounceTimer = null;
@@ -1533,9 +1701,7 @@ function installNativePluginCommand(context) {
   try {
     syncNativePluginFiles(context.extensionPath);
     startColdBrakeWatcher(context);
-    vscode.window.showInformationMessage(
-      `🛡️ Antigravity Caveman Plugin installed (${PLUGIN_DEST_DIR}). Quota Guard & Context Watchdog active.`
-    );
+    notifyQuiet('🛡️ Antigravity Caveman Hooks installed.', 4000);
   } catch (err) {
     vscode.window.showErrorMessage(`❌ Failed to install Antigravity plugin: ${err.message}`);
   }
@@ -1550,7 +1716,7 @@ async function auditOverheadCommand(context) {
     location: vscode.ProgressLocation.Window,
     title: '🩺 Running Caveman token overhead audit...'
   }, async () => {
-    const report = auditAntigravityOverhead({
+    const report = await auditAntigravityOverheadAsync({
       configDir: GLOBAL_CONFIG_DIR,
       agentsSkillsDir: path.join(os.homedir(), '.agents', 'skills'),
       workspacePath: getWorkspacePath(),
@@ -1611,36 +1777,31 @@ async function auditOverheadCommand(context) {
   });
 }
 
-async function maybeShowHooksOnboarding(context, bar) {
-  try {
-    if (!context || !context.globalState) return;
-    const key = 'caveman.onboardingHooksPrompted';
-    if (context.globalState.get(key)) return;
-    const pluginInstalled = fs.existsSync(path.join(PLUGIN_DEST_DIR, 'hooks.json'));
-    if (pluginInstalled) {
-      await context.globalState.update(key, true);
-      return;
-    }
-    await context.globalState.update(key, true);
-    const choice = await vscode.window.showInformationMessage(
-      '🦖 Antigravity Caveman: Install native Quota Guard & Watchdog hooks for automatic lockfile blocking, Prompt Cache protection, and live mode switching?',
-      'Install Hooks (Recommended)',
-      'Open Dashboard'
-    );
-    if (choice === 'Install Hooks (Recommended)') {
-      installNativePluginCommand(context);
-      await updateStatusBar(bar, { force: true });
-    } else if (choice === 'Open Dashboard') {
-      await openDashboardCommand(context, bar);
-    }
-  } catch (_) {
-    // Ignore onboarding notification errors
+async function cycleIntensityCommand(bar, extensionPath) {
+  const cycle = ['compact', 'ultra', 'full', 'off'];
+  const state = getCavemanRuleState();
+  const cur = state.active ? state.intensity : 'off';
+  const idx = cycle.indexOf(cur);
+  const next = cycle[(idx + 1) % cycle.length];
+
+  if (next === 'off') {
+    removeSkills();
+    removeFromAgentsMd();
+    notifyQuiet('🛑 Caveman Mode: off');
+  } else {
+    installSkills(extensionPath);
+    writeAgentsMd(next);
+    notifyQuiet(`🦖 Caveman intensity: ${next}`);
   }
+  await updateStatusBar(bar, { force: true });
 }
 
 // ── Activate extension ─────────────────────────────────────────────────────
 function activate(context) {
-  autoSyncInstalledPlugin(context.extensionPath);
+  if (context.extension && context.extension.packageJSON && context.extension.packageJSON.version) {
+    cachedExtensionVersion = context.extension.packageJSON.version;
+  }
+  setImmediate(() => autoSyncInstalledPlugin(context.extensionPath));
   migrateLegacyColdCacheSettings().catch(() => {});
 
   const bar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
@@ -1649,14 +1810,16 @@ function activate(context) {
   context.subscriptions.push(bar);
   updateStatusBar(bar, { force: true }).catch(() => {});
 
-  // Keep status bar & visible dashboard synced when window regains focus
+  // Keep status bar & visible dashboard synced when window regains focus (throttled)
   context.subscriptions.push(
     vscode.window.onDidChangeWindowState((state) => {
-      if (state.focused) {
-        updateStatusBar(bar).catch(() => {});
-        if (dashboardPanel && dashboardPanel.visible) {
-          renderDashboard(context.extensionPath).catch(() => {});
-        }
+      if (!state.focused) return;
+      const now = Date.now();
+      if ((now - lastFocusRefreshTs) < FOCUS_THROTTLE_MS) return;
+      lastFocusRefreshTs = now;
+      updateStatusBar(bar).catch(() => {});
+      if (dashboardPanel && dashboardPanel.visible) {
+        renderDashboard(context.extensionPath).catch(() => {});
       }
     })
   );
@@ -1666,6 +1829,16 @@ function activate(context) {
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('antigravityCaveman')) {
         writePluginConfigFile();
+        if (e.affectsConfiguration('antigravityCaveman.skills.preset') && isActive()) {
+          installSkills(context.extensionPath);
+          overheadCache = { data: null, ts: 0 };
+        }
+        if (
+          e.affectsConfiguration('antigravityCaveman.watchdog.coldCacheAction')
+          || e.affectsConfiguration('antigravityCaveman.silentMode')
+        ) {
+          startColdBrakeWatcher(context);
+        }
         updateStatusBar(bar, { force: true }).catch(() => {});
       }
     })
@@ -1686,7 +1859,7 @@ function activate(context) {
       installSkills(context.extensionPath);
       writeAgentsMd(pick.key);
       await updateStatusBar(bar, { force: true });
-      vscode.window.showInformationMessage(`🦖 Caveman Mode activated! Intensity: ${pick.key}`);
+      notifyQuiet(`🦖 Caveman Mode active (${pick.key})`);
     })
   );
 
@@ -1695,8 +1868,12 @@ function activate(context) {
       removeSkills();
       removeFromAgentsMd();
       await updateStatusBar(bar, { force: true });
-      vscode.window.showInformationMessage('🛑 Caveman Mode deactivated.');
+      notifyQuiet('🛑 Caveman Mode deactivated.');
     })
+  );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('caveman.cycleIntensity', () => cycleIntensityCommand(bar, context.extensionPath))
   );
 
   context.subscriptions.push(
@@ -1734,7 +1911,15 @@ function activate(context) {
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand('caveman.configureColdCache', configureColdCacheCommand)
+    vscode.commands.registerCommand('caveman.configureColdCache', () => configureColdCacheCommand(context))
+  );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('caveman.toggleSilentMode', () => toggleSilentModeCommand(context, bar))
+  );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('caveman.configureSkillsPreset', () => configureSkillsPresetCommand(context.extensionPath))
   );
 
   context.subscriptions.push(
@@ -1750,7 +1935,6 @@ function activate(context) {
   );
 
   startColdBrakeWatcher(context);
-  maybeShowHooksOnboarding(context, bar).catch(() => {});
 }
 
 function deactivate() {

@@ -2,7 +2,7 @@
   "name": "antigravity-caveman",
   "displayName": "🦖 Antigravity Caveman",
   "description": "Cut 45–70% of real AI quota burn in Antigravity IDE — token compression, live Prompt Cache Dashboard, USD savings estimator, Quota Guard hooks, and 0-token Cold-Cache Brake",
-  "version": "3.1.1",
+  "version": "3.2.0",
   "publisher": "Davissss2",
   "license": "MIT",
   "homepage": "https://github.com/Davissss2/Antigravity-Caveman-#readme",
@@ -57,6 +57,10 @@
         "title": "🛑 Caveman: Deactivate"
       },
       {
+        "command": "caveman.cycleIntensity",
+        "title": "🔁 Caveman: Cycle Intensity (compact / ultra / full / off)"
+      },
+      {
         "command": "caveman.compressActiveFile",
         "title": "🦖 Caveman: Compress Active File"
       },
@@ -91,6 +95,14 @@
       {
         "command": "caveman.configureColdCache",
         "title": "❄️ Caveman: Configure Cold-Cache Action"
+      },
+      {
+        "command": "caveman.toggleSilentMode",
+        "title": "🔇 Caveman: Toggle Silent Mode"
+      },
+      {
+        "command": "caveman.configureSkillsPreset",
+        "title": "📦 Caveman: Choose Installed Skills Preset"
       },
       {
         "command": "caveman.auditOverhead",
@@ -129,6 +141,17 @@
           "enum": ["lite", "full", "compact", "ultra", "nano", "wenyan-lite", "wenyan-full", "wenyan-ultra"],
           "default": "full",
           "description": "Default Caveman compression intensity."
+        },
+        "antigravityCaveman.silentMode": {
+          "type": "boolean",
+          "default": false,
+          "description": "Master silent mode: zero inline chat banners, zero routine pop-up toasts, and calm Status Bar without red/yellow highlights."
+        },
+        "antigravityCaveman.skills.preset": {
+          "type": "string",
+          "enum": ["minimal", "core", "all"],
+          "default": "core",
+          "description": "Caveman skills installed to ~/.gemini/config/skills: 'minimal' (caveman only), 'core' (caveman, commit, review — saves per-turn frontmatter tokens), or 'all' (all 7 skills)."
         },
         "antigravityCaveman.compress.mode": {
           "type": "string",
@@ -228,6 +251,11 @@
           "type": "boolean",
           "default": true,
           "description": "Show approximate active session token size badge in the Status Bar (updated passively on focus)."
+        },
+        "antigravityCaveman.statusBar.highlightHealth": {
+          "type": "boolean",
+          "default": false,
+          "description": "Highlight Status Bar background red/yellow on heavy or cold sessions (disabled by default for a quieter UI)."
         }
       }
     }

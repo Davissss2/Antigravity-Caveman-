@@ -10,5 +10,10 @@ test/**
 *.vsix
 assets/social-preview.png
 assets/social-preview.jpg
+assets/dashboard-preview.png
+assets/hero-banner.jpg
+assets/quota-architecture.png
+skills/**/README.md
+skills/caveman-compress/scripts/benchmark.py
 guard-stats.json
 cold-brake-signal.json

@@ -7,12 +7,8 @@ const crypto = require('crypto');
 const { evaluateWatchdog, pruneStaleWatchdogStates } = require('../lib/watchdog');
 const { evaluateModeSync, parseIntensity } = require('../lib/modes');
 const { loadPluginConfig, normalizeColdCacheAction, normalizeWatchdogVerbosity } = require('../lib/config');
-const {
-  readTailSessionMetrics,
-  readTailText,
-  buildFreshChatHandoff,
-  createHandoffConversation
-} = require('../lib/transcript');
+
+const STATE_SUBDIR = path.join(os.tmpdir(), 'caveman-watchdog');
 
 function readStdin() {
   return new Promise((resolve) => {
@@ -26,7 +22,7 @@ function readStdin() {
 
 function getStateFile(conversationId) {
   const hash = crypto.createHash('sha1').update(String(conversationId || 'default')).digest('hex').slice(0, 12);
-  return path.join(os.tmpdir(), `caveman-watchdog-${hash}.json`);
+  return path.join(STATE_SUBDIR, `caveman-watchdog-${hash}.json`);
 }
 
 function readState(stateFile) {
@@ -40,6 +36,7 @@ function readState(stateFile) {
 
 function writeState(stateFile, state) {
   try {
+    fs.mkdirSync(path.dirname(stateFile), { recursive: true });
     fs.writeFileSync(stateFile, JSON.stringify(state), { encoding: 'utf-8', mode: 0o600 });
   } catch (_) {
     // Ignore write failure
@@ -55,7 +52,7 @@ function writeBrakeSignal(signalPath, data) {
   }
 }
 
-function readActiveIntensity() {
+function readActiveIntensity(prevState) {
   const candidates = process.env.CAVEMAN_AGENTS_PATH
     ? [process.env.CAVEMAN_AGENTS_PATH]
     : [
@@ -63,20 +60,34 @@ function readActiveIntensity() {
         path.join(os.homedir(), '.gemini', 'GEMINI.md')
       ];
 
+  const now = Date.now();
   for (const filePath of candidates) {
     try {
-      if (!fs.existsSync(filePath)) continue;
+      const stat = fs.statSync(filePath);
+      const mtimeMs = stat.mtimeMs || 0;
+      const size = stat.size || 0;
+      // Fast-path: skip readFileSync + regex when rule file mtime & size are unchanged and settled (>2s old)
+      if (
+        prevState
+        && prevState.lastIntensity
+        && prevState.lastIntensity !== 'off'
+        && prevState.agentsPath === filePath
+        && Number(prevState.agentsMtimeMs || 0) === mtimeMs
+        && Number(prevState.agentsSize || -1) === size
+        && (now - mtimeMs) > 2000
+      ) {
+        return { activeIntensity: prevState.lastIntensity, agentsMtimeMs: mtimeMs, agentsSize: size, agentsPath: filePath };
+      }
       const content = fs.readFileSync(filePath, 'utf-8');
       const parsed = parseIntensity(content);
       if (parsed) {
-        const mtimeMs = fs.statSync(filePath).mtimeMs || 0;
-        return { activeIntensity: parsed, agentsMtimeMs: mtimeMs };
+        return { activeIntensity: parsed, agentsMtimeMs: mtimeMs, agentsSize: size, agentsPath: filePath };
       }
     } catch (_) {
-      // Ignore unreadable rule file
+      // Ignore missing or unreadable rule file
     }
   }
-  return { activeIntensity: null, agentsMtimeMs: 0 };
+  return { activeIntensity: null, agentsMtimeMs: 0, agentsSize: 0, agentsPath: '' };
 }
 
 function readSessionStartMs(transcriptPath) {
@@ -139,12 +150,26 @@ async function main() {
 
   const stateFile = getStateFile(payload.conversationId || payload.transcriptPath);
   const { exists: stateExisted, state: prevState } = readState(stateFile);
-  if (!stateExisted) {
-    // Prune orphaned watchdog temp files (>7d) once per new conversation
-    pruneStaleWatchdogStates(os.tmpdir());
+  if (!stateExisted && fs.existsSync(STATE_SUBDIR)) {
+    // Prune orphaned watchdog temp files (>7d) inside dedicated subdir (never scans whole %TEMP%)
+    pruneStaleWatchdogStates(STATE_SUBDIR);
   }
 
-  const { activeIntensity, agentsMtimeMs } = readActiveIntensity();
+  const silentMode = process.env.CAVEMAN_SILENT_MODE === '1' || Boolean(cfg.silentMode);
+  const watchdogVerbosity = silentMode
+    ? 'off'
+    : normalizeWatchdogVerbosity(process.env.CAVEMAN_WATCHDOG_VERBOSITY || cfg.watchdogVerbosity);
+
+  let coldCacheAction = normalizeColdCacheAction(
+    process.env.CAVEMAN_COLD_CACHE_ACTION || cfg.coldCacheAction,
+    cfg.coldBrakeEnabled,
+    cfg.autoHandoffEnabled
+  );
+  if (process.env.CAVEMAN_COLD_BRAKE === '0' || (silentMode && !process.env.CAVEMAN_COLD_CACHE_ACTION)) {
+    coldCacheAction = 'off';
+  }
+
+  const { activeIntensity, agentsMtimeMs, agentsSize, agentsPath } = readActiveIntensity(prevState);
 
   const modeSync = modeSyncEnabled
     ? evaluateModeSync(prevState, activeIntensity, {
@@ -156,43 +181,48 @@ async function main() {
 
   const injectSteps = [];
   if (modeSync.changed && modeSync.systemMessage) {
+    const showModeBanner = !silentMode && watchdogVerbosity !== 'off' && Boolean(modeSync.userMarkdown);
     injectSteps.push({
       systemMessage: {
         systemMessage: modeSync.systemMessage,
-        metadata: modeSync.userMarkdown ? { user_markdown: modeSync.userMarkdown } : {}
+        metadata: showModeBanner ? { user_markdown: modeSync.userMarkdown } : {}
       }
     });
   }
 
-  if (!watchdogEnabled) {
-    if (modeSync.nextIntensity !== prevState.lastIntensity || Number(modeSync.nextAgentsMtimeMs || 0) !== Number(prevState.agentsMtimeMs || 0)) {
+  // Fast exit with zero transcript disk I/O when watchdog alerts and cold-cache protection are both off
+  if (!watchdogEnabled || (watchdogVerbosity === 'off' && coldCacheAction === 'off')) {
+    if (
+      modeSync.nextIntensity !== prevState.lastIntensity
+      || Number(modeSync.nextAgentsMtimeMs || 0) !== Number(prevState.agentsMtimeMs || 0)
+      || Number(agentsSize || 0) !== Number(prevState.agentsSize || 0)
+      || (agentsPath || '') !== (prevState.agentsPath || '')
+    ) {
       writeState(stateFile, {
         ...prevState,
         lastIntensity: modeSync.nextIntensity,
-        agentsMtimeMs: modeSync.nextAgentsMtimeMs
+        agentsMtimeMs: modeSync.nextAgentsMtimeMs,
+        agentsSize,
+        agentsPath
       });
     }
     process.stdout.write(injectSteps.length ? JSON.stringify({ injectSteps }) : '{}');
     return;
   }
 
+  // Lazy load transcript utilities only when watchdog actually inspects transcript metrics
+  const {
+    readTailSessionMetrics,
+    readTailText,
+    buildFreshChatHandoff,
+    createHandoffConversation
+  } = require('../lib/transcript');
+
   const tailMetrics = payload.transcriptPath ? readTailSessionMetrics(payload.transcriptPath) : null;
 
-  let coldCacheAction = normalizeColdCacheAction(
-    process.env.CAVEMAN_COLD_CACHE_ACTION || cfg.coldCacheAction,
-    cfg.coldBrakeEnabled,
-    cfg.autoHandoffEnabled
-  );
-  if (process.env.CAVEMAN_COLD_BRAKE === '0') {
-    coldCacheAction = 'off';
-  }
   const coldBrakeMinTokens = Number(process.env.CAVEMAN_COLD_BRAKE_MIN_TOKENS)
     || Number(cfg.coldBrakeMinTokens)
     || 120000;
-
-  const watchdogVerbosity = normalizeWatchdogVerbosity(
-    process.env.CAVEMAN_WATCHDOG_VERBOSITY || cfg.watchdogVerbosity
-  );
 
   const result = evaluateWatchdog(payload, prevState, (filePath) => {
     try {
@@ -220,7 +250,9 @@ async function main() {
   const mergedState = {
     ...(result.nextState || prevState),
     lastIntensity: persistedIntensity,
-    agentsMtimeMs: modeSync.nextAgentsMtimeMs
+    agentsMtimeMs: modeSync.nextAgentsMtimeMs,
+    agentsSize,
+    agentsPath
   };
 
   if (
@@ -232,6 +264,8 @@ async function main() {
     || Number(mergedState.lastContextTokens || 0) !== Number(prevState.lastContextTokens || 0)
     || mergedState.lastIntensity !== prevState.lastIntensity
     || Number(mergedState.agentsMtimeMs || 0) !== Number(prevState.agentsMtimeMs || 0)
+    || Number(mergedState.agentsSize || 0) !== Number(prevState.agentsSize || 0)
+    || (mergedState.agentsPath || '') !== (prevState.agentsPath || '')
   ) {
     writeState(stateFile, mergedState);
   }

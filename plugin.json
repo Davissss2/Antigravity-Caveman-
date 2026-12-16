@@ -1,7 +1,7 @@
 {
   "name": "antigravity-caveman",
   "displayName": "Antigravity Caveman",
-  "version": "3.1.1",
+  "version": "3.2.0",
   "description": "Cut 45-70% of AI quota burn: token compression, live Quota Dashboard, read_file quota guard, zero-token context & cold-cache watchdog, offline markdown compressor, and overhead auditor for Antigravity.",
   "logo": "icon.png",
   "author": {
