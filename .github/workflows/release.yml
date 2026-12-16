@@ -48,9 +48,12 @@ jobs:
           fi
 
       - name: Publish to Open VSX Registry (optional)
-        if: ${{ secrets.OVSX_PAT != '' }}
         env:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
         run: |
+          if [ -z "$OVSX_PAT" ]; then
+            echo "OVSX_PAT secret not set; skipping Open VSX publish."
+            exit 0
+          fi
           VSIX_FILE=$(ls -1 *.vsix | head -n 1)
           npx --yes ovsx publish "$VSIX_FILE" -p "$OVSX_PAT"
