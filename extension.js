@@ -67,6 +67,8 @@ let dashboardRenderSeq = 0;
 let lastDashboardFingerprint = '';
 let overheadCache = { data: null, ts: 0 };
 let brakeWatcher = null;
+let brakeDebounceTimer = null;
+let brakeWatcherDisposableRegistered = false;
 let lastHandledBrakeId = '';
 let statusBarUpdateRunning = false;
 let lastFocusRefreshTs = 0;
@@ -84,7 +86,7 @@ function getExtensionVersion(extensionPath) {
       return cachedExtensionVersion;
     }
   } catch (_) { /* ignore */ }
-  cachedExtensionVersion = '3.2.0';
+  cachedExtensionVersion = '0.0.0';
   return cachedExtensionVersion;
 }
 
@@ -324,8 +326,10 @@ function autoSyncInstalledPlugin(extensionPath) {
 
     if (pluginInstalled) {
       const installed = JSON.parse(fs.readFileSync(destManifestPath, 'utf-8'));
-      const missingSubmodule = !fs.existsSync(path.join(PLUGIN_DEST_DIR, 'lib', 'quota.js'))
-        || !fs.existsSync(path.join(PLUGIN_DEST_DIR, 'lib', 'savings.js'));
+      const requiredSubmodules = ['config.js', 'modes.js', 'quota.js', 'savings.js', 'transcript.js', 'watchdog.js'];
+      const missingSubmodule = requiredSubmodules.some(
+        (file) => !fs.existsSync(path.join(PLUGIN_DEST_DIR, 'lib', file))
+      );
       if (installed.version !== bundled.version || missingSubmodule) {
         versionChanged = true;
         syncNativePluginFiles(extensionPath);
@@ -1657,40 +1661,50 @@ async function handleColdBrakeSignal(signalPath) {
   }
 }
 
-function startColdBrakeWatcher(context) {
+function stopColdBrakeWatcher() {
+  if (brakeDebounceTimer) {
+    clearTimeout(brakeDebounceTimer);
+    brakeDebounceTimer = null;
+  }
   if (brakeWatcher) {
     try { brakeWatcher.close(); } catch (_) { /* ignore */ }
     brakeWatcher = null;
   }
+}
+
+function pruneStaleBrakeSignalFile() {
+  const signalPath = path.join(PLUGIN_DEST_DIR, BRAKE_SIGNAL_FILE);
+  try {
+    const stat = fs.statSync(signalPath);
+    if ((Date.now() - stat.mtimeMs) > 30000) {
+      fs.unlinkSync(signalPath);
+    }
+  } catch (_) {
+    // Ignore absent or already claimed signal
+  }
+}
+
+function startColdBrakeWatcher(context) {
+  stopColdBrakeWatcher();
   const extCfg = getExtensionConfig();
   const needsWatcher = !extCfg.silentMode && (extCfg.coldCacheAction === 'ask' || extCfg.coldCacheAction === 'auto-new-chat');
   if (!needsWatcher || !fs.existsSync(PLUGIN_DEST_DIR)) return;
   const signalPath = path.join(PLUGIN_DEST_DIR, BRAKE_SIGNAL_FILE);
   try {
-    let debounceTimer = null;
     brakeWatcher = fs.watch(PLUGIN_DEST_DIR, (_eventType, filename) => {
       if (filename && String(filename) !== BRAKE_SIGNAL_FILE) return;
-      if (debounceTimer) clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(() => {
+      if (brakeDebounceTimer) clearTimeout(brakeDebounceTimer);
+      brakeDebounceTimer = setTimeout(() => {
+        brakeDebounceTimer = null;
         handleColdBrakeSignal(signalPath).catch(() => {});
       }, 120);
     });
     brakeWatcher.on('error', () => {
-      if (brakeWatcher) {
-        try { brakeWatcher.close(); } catch (_) { /* ignore */ }
-        brakeWatcher = null;
-      }
+      stopColdBrakeWatcher();
     });
-    if (context) {
-      context.subscriptions.push({
-        dispose: () => {
-          if (debounceTimer) clearTimeout(debounceTimer);
-          if (brakeWatcher) {
-            try { brakeWatcher.close(); } catch (_) { /* ignore */ }
-            brakeWatcher = null;
-          }
-        }
-      });
+    if (context && !brakeWatcherDisposableRegistered) {
+      brakeWatcherDisposableRegistered = true;
+      context.subscriptions.push({ dispose: stopColdBrakeWatcher });
     }
   } catch (_) {
     // Ignore watcher init failures on unsupported filesystems
@@ -1801,7 +1815,10 @@ function activate(context) {
   if (context.extension && context.extension.packageJSON && context.extension.packageJSON.version) {
     cachedExtensionVersion = context.extension.packageJSON.version;
   }
-  setImmediate(() => autoSyncInstalledPlugin(context.extensionPath));
+  setImmediate(() => {
+    autoSyncInstalledPlugin(context.extensionPath);
+    pruneStaleBrakeSignalFile();
+  });
   migrateLegacyColdCacheSettings().catch(() => {});
 
   const bar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
@@ -1943,10 +1960,8 @@ function deactivate() {
     try { dashboardPanel.dispose(); } catch (_) { /* ignore */ }
     dashboardPanel = null;
   }
-  if (brakeWatcher) {
-    try { brakeWatcher.close(); } catch (_) { /* ignore */ }
-    brakeWatcher = null;
-  }
+  stopColdBrakeWatcher();
+  brakeWatcherDisposableRegistered = false;
 }
 
 module.exports = { activate, deactivate };

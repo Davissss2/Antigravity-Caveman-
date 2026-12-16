@@ -1515,3 +1515,118 @@ test('context-watchdog mtime fast-path preserves mode when AGENTS.md is old and 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('context-watchdog preserves modeSync after Cold-Cache Brake even with settled (>2s) AGENTS.md mtime and prunes stale brake signals', () => {
+  const hookPath = path.join(__dirname, '..', 'hooks', 'context-watchdog.js');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'caveman-brake-settled-'));
+  try {
+    const agentsPath = path.join(tmp, 'AGENTS.md');
+    const logPath = path.join(tmp, 'transcript.jsonl');
+    const signalPath = path.join(tmp, 'cold-brake-signal.json');
+    const convId = `brake-settled-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+    fs.writeFileSync(agentsPath, buildCavemanBlock('compact'), 'utf-8');
+    const oldMtime1 = new Date(Date.now() - 60 * 1000);
+    fs.utimesSync(agentsPath, oldMtime1, oldMtime1);
+
+    const freshTs = new Date(Date.now() - 30 * 1000).toISOString();
+    fs.writeFileSync(
+      logPath,
+      JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: freshTs, input_tokens: 10000, cache_read_tokens: 170000, output_tokens: 300 }) + '\n',
+      'utf-8'
+    );
+
+    const env = {
+      ...process.env,
+      CAVEMAN_AGENTS_PATH: agentsPath,
+      CAVEMAN_COLD_CACHE_ACTION: 'ask',
+      CAVEMAN_BRAKE_SIGNAL_PATH: signalPath
+    };
+
+    const r1 = cp.spawnSync(process.execPath, [hookPath], {
+      input: JSON.stringify({ conversationId: convId, transcriptPath: logPath, invocationNum: 1, lastUserInput: 'start' }),
+      env,
+      encoding: 'utf-8'
+    });
+    assert.equal(r1.status, 0);
+
+    // Switch mode AND backdate mtime >2s so fast-path would fire if fingerprint were not reverted
+    fs.writeFileSync(agentsPath, buildCavemanBlock('ultra'), 'utf-8');
+    const settledMtime = new Date(Date.now() - 10 * 1000);
+    fs.utimesSync(agentsPath, settledMtime, settledMtime);
+
+    const coldTs = new Date(Date.now() - 8 * 60 * 1000).toISOString();
+    fs.writeFileSync(
+      logPath,
+      JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: coldTs, input_tokens: 10000, cache_read_tokens: 170000, output_tokens: 300 }) + '\n',
+      'utf-8'
+    );
+
+    // Turn 2: Cold-Cache Brake terminates and writes signal
+    const r2 = cp.spawnSync(process.execPath, [hookPath], {
+      input: JSON.stringify({ conversationId: convId, transcriptPath: logPath, invocationNum: 2, lastUserInput: 'continue' }),
+      env,
+      encoding: 'utf-8'
+    });
+    assert.equal(JSON.parse(r2.stdout).terminationBehavior, 'terminate');
+    assert.ok(fs.existsSync(signalPath), 'brake signal should exist after terminate');
+
+    // Backdate signal >30s to verify automatic stale signal cleanup on next hook invocation
+    const staleSignalDate = new Date(Date.now() - 60 * 1000);
+    fs.utimesSync(signalPath, staleSignalDate, staleSignalDate);
+
+    // Turn 3: resend MUST still inject ultra despite >2s settled AGENTS.md mtime, and prune stale signal
+    const r3 = cp.spawnSync(process.execPath, [hookPath], {
+      input: JSON.stringify({ conversationId: convId, transcriptPath: logPath, invocationNum: 3, lastUserInput: 'continue' }),
+      env,
+      encoding: 'utf-8'
+    });
+    const out3 = JSON.parse(r3.stdout);
+    assert.notEqual(out3.terminationBehavior, 'terminate');
+    assert.ok(
+      Array.isArray(out3.injectSteps) && out3.injectSteps.some((s) => s.systemMessage && s.systemMessage.systemMessage.includes('`ultra`')),
+      'must still deliver ultra switch when AGENTS.md mtime is >2s old'
+    );
+    assert.equal(fs.existsSync(signalPath), false, 'stale cold-brake-signal.json (>30s) must be pruned');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('pricing avoids gpt-pro collision, supports hydrogen/carbon, watchdog off silences idle banner, and atomic guard stats leave no tmp files', () => {
+  assert.equal(resolvePricingProfile('gpt-5-pro').id, 'gpt-frontier');
+  assert.equal(resolvePricingProfile('o3-pro').id, 'gpt-frontier');
+  assert.equal(resolvePricingProfile('hydrogen-fast').id, 'gemini-flash');
+  assert.equal(resolvePricingProfile('carbon-high').id, 'gemini-pro');
+  assert.equal(resolvePricingProfile('claude-opus-4-6').output, 25.0);
+
+  const now = Date.parse('2026-12-01T08:10:00Z');
+  const silentIdle = evaluateWatchdog(
+    { transcriptPath: 't.jsonl', invocationNum: 5 },
+    { lastTier: 0 },
+    () => 200 * 1024,
+    {
+      nowMs: now,
+      verbosity: 'off',
+      coldCacheAction: 'ask',
+      coldBrakeMinTokens: 120000,
+      metrics: { fileSizeBytes: 200 * 1024, lastContextTokens: 95000, lastCacheHitRate: 0.90, lastTimestampMs: Date.parse('2026-12-01T08:04:00Z') }
+    }
+  );
+  assert.equal(silentIdle.terminate, false);
+  assert.equal(silentIdle.userMarkdown, null);
+
+  const pkgVersion = require('../package.json').version;
+  const html = buildDashboardHtml({ activeMode: 'compact' }, 'nonce1');
+  assert.ok(html.includes(`v${pkgVersion}`), 'dashboard fallback version must match package.json');
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'caveman-atomic-stats-'));
+  try {
+    const statsPath = path.join(tmp, 'guard-stats.json');
+    recordQuotaGuardBlock(statsPath, { decision: 'deny', category: 'lockfile', estTokensAvoided: 35000 }, '/repo/package-lock.json');
+    const files = fs.readdirSync(tmp);
+    assert.deepEqual(files, ['guard-stats.json']);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

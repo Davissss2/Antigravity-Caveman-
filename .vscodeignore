@@ -1,5 +1,7 @@
 .vscode/**
 .github/**
+.agents/**
+AGENTS.md
 node_modules/**
 .git/**
 .gitignore

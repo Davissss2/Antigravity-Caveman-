@@ -44,11 +44,28 @@ function writeState(stateFile, state) {
 }
 
 function writeBrakeSignal(signalPath, data) {
+  let tmpPath = '';
   try {
     fs.mkdirSync(path.dirname(signalPath), { recursive: true });
-    fs.writeFileSync(signalPath, JSON.stringify(data), { encoding: 'utf-8', mode: 0o600 });
+    tmpPath = `${signalPath}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmpPath, JSON.stringify(data), { encoding: 'utf-8', mode: 0o600 });
+    fs.renameSync(tmpPath, signalPath);
   } catch (_) {
-    // Ignore signal write errors
+    if (tmpPath) {
+      try { fs.unlinkSync(tmpPath); } catch (_e) { /* ignore */ }
+    }
+  }
+}
+
+function pruneStaleBrakeSignal(signalPath, maxAgeMs = 30000, nowMs = Date.now()) {
+  if (!signalPath) return;
+  try {
+    const stat = fs.statSync(signalPath);
+    if ((nowMs - stat.mtimeMs) > maxAgeMs) {
+      fs.unlinkSync(signalPath);
+    }
+  } catch (_) {
+    // Signal absent or already claimed
   }
 }
 
@@ -149,6 +166,9 @@ async function main() {
   }
 
   const stateFile = getStateFile(payload.conversationId || payload.transcriptPath);
+  const signalPath = process.env.CAVEMAN_BRAKE_SIGNAL_PATH
+    || path.join(__dirname, '..', 'cold-brake-signal.json');
+  pruneStaleBrakeSignal(signalPath);
   const { exists: stateExisted, state: prevState } = readState(stateFile);
   if (!stateExisted && fs.existsSync(STATE_SUBDIR)) {
     // Prune orphaned watchdog temp files (>7d) inside dedicated subdir (never scans whole %TEMP%)
@@ -242,17 +262,15 @@ async function main() {
   });
 
   // When Cold-Cache Brake terminates the turn, modeSync injectSteps are not delivered to the model;
-  // preserve prevState.lastIntensity so the mode switch is injected on the next effective turn.
-  const persistedIntensity = (result.terminate && modeSync.changed)
-    ? prevState.lastIntensity
-    : modeSync.nextIntensity;
-
+  // preserve prevState.lastIntensity AND file fingerprint so readActiveIntensity does not fast-path
+  // back to the stale intensity on the next effective turn.
+  const deferModeSync = Boolean(result.terminate && modeSync.changed);
   const mergedState = {
     ...(result.nextState || prevState),
-    lastIntensity: persistedIntensity,
-    agentsMtimeMs: modeSync.nextAgentsMtimeMs,
-    agentsSize,
-    agentsPath
+    lastIntensity: deferModeSync ? prevState.lastIntensity : modeSync.nextIntensity,
+    agentsMtimeMs: deferModeSync ? Number(prevState.agentsMtimeMs || 0) : modeSync.nextAgentsMtimeMs,
+    agentsSize: deferModeSync ? Number(prevState.agentsSize || 0) : agentsSize,
+    agentsPath: deferModeSync ? (prevState.agentsPath || '') : agentsPath
   };
 
   if (
@@ -291,8 +309,6 @@ async function main() {
 
     // Signal the VS Code extension to display interactive prompt or auto-copy handoff (0 polling).
     // Omit csrfToken from disk whenever auto-handoff already succeeded.
-    const signalPath = process.env.CAVEMAN_BRAKE_SIGNAL_PATH
-      || path.join(__dirname, '..', 'cold-brake-signal.json');
     const idleMin = tailMetrics && tailMetrics.lastTimestampMs
       ? Math.max(1, Math.round((Date.now() - tailMetrics.lastTimestampMs) / 60000))
       : 4;
