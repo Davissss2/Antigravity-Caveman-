@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/hero-banner.jpg" alt="Antigravity Caveman — Cut 45-70% of Real AI Quota Burn" width="100%" />
+  <img src="https://github.com/Davissss2/Antigravity-Caveman-/raw/HEAD/assets/hero-banner.jpg" alt="Antigravity Caveman — Cut 45-70% of Real AI Quota Burn" width="100%" />
 </p>
 
 <h1 align="center">🦖 Antigravity Caveman</h1>
@@ -25,7 +25,7 @@
 2. **Input & Prompt Cache quota** — native `<15 ms` lifecycle hooks (`Quota Guard` + `Context & Cache Watchdog`), an interactive **Quota Dashboard**, **API-equivalent USD savings estimator**, and a **0-token Cold-Cache Brake** eliminate the silent 100k–350k uncached token spikes that actually drain daily quota.
 
 <p align="center">
-  <img src="assets/quota-architecture.png" alt="Before vs After Antigravity Caveman Quota Burn" width="100%" />
+  <img src="https://github.com/Davissss2/Antigravity-Caveman-/raw/HEAD/assets/quota-architecture.png" alt="Before vs After Antigravity Caveman Quota Burn" width="100%" />
 </p>
 
 ---
@@ -101,7 +101,7 @@ Most token-saving tools only trim output text. Empirical Antigravity transcript 
 ## ✨ What's Inside (v3.1)
 
 <p align="center">
-  <img src="assets/dashboard-preview.png" alt="Antigravity Caveman Interactive Quota Dashboard" width="100%" />
+  <img src="https://github.com/Davissss2/Antigravity-Caveman-/raw/HEAD/assets/dashboard-preview.png" alt="Antigravity Caveman Interactive Quota Dashboard" width="100%" />
 </p>
 
 - **📈 Interactive Quota Dashboard v2 (`Caveman: Open Quota Dashboard`)**:
@@ -113,8 +113,9 @@ Most token-saving tools only trim output text. Empirical Antigravity transcript 
   - Contradiction-free per-mode rule profiles (`lite`, `full`, `compact`, `ultra`, `nano`, `wenyan-lite`, `wenyan-full`, `wenyan-ultra`).
   - Switching intensity mid-chat applies **immediately on the next turn** via a 1-shot `PreInvocation` directive — **0 extra tokens and 0 Prompt Cache reset** when unchanged.
 - **🛡️ Native Antigravity Quota Guard (`PreToolUse`, <15 ms Node)**:
-  - Blocks unranged reads of lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `go.sum`, `Cargo.lock`, `uv.lock`, `flake.lock`, `Podfile.lock`, `Package.resolved`, `mix.lock`, `gradle.lockfile`, etc.), binary/archive/database blobs (`.sqlite`, `.db`, `.parquet`, `.wasm`, `.zip`, etc.), minified/map bundles (`*.min.js`, `*.map`), large data/log dumps (`>100 KB`), generated directories (`node_modules`, `.next`, `.nuxt`, `.svelte-kit`, `.venv`, `coverage`, `.turbo`, `dist`, `build`), `>350 KB` unranged text files, and direct images in heavy sessions (`>=110k` tokens).
-  - Supports user-configurable `allowPatterns` & `extraBlockPatterns` and logs block telemetry (`guard-stats.json`) into the Dashboard and Savings Card.
+  - Auto-clamps (`largeReadAction: "clamp"`, default) large unranged text files (`>350 KB`), data/log dumps (`>100 KB`), and generated directories (`node_modules`, `.next`, `.nuxt`, `.svelte-kit`, `.venv`, `coverage`, `.turbo`, `dist`, `build`) to 200 lines via `PreToolUse` `overwrite` (saves a retry turn) — or hard-blocks in `"deny"` mode.
+  - Strictly blocks lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `go.sum`, `Cargo.lock`, `uv.lock`, `flake.lock`, `Podfile.lock`, `Package.resolved`, `mix.lock`, `gradle.lockfile`, etc.), binary/archive/database blobs (`.sqlite`, `.db`, `.parquet`, `.wasm`, `.zip`, etc.), minified/map bundles (`*.min.js`, `*.map`, even with line bounds), and direct images in heavy sessions (`>=110k` tokens).
+  - Supports `.cavemanignore`, `allowPatterns` & `extraBlockPatterns`, and logs block/clamp telemetry (`guard-stats.json`) into the Dashboard (with 1-click Allow) and Savings Card.
 - **⏱️ Zero-Token Context & Idle Cache Watchdog + 1-Shot Cold-Cache Brake (`PreInvocation`)**:
   - Reads exact live context tokens from the tail of `transcript.jsonl` (<2 ms) — **0 tokens injected to the model**.
   - Optional **`coldCacheAction`** (`off` default | `ask` | `auto-new-chat` | `warn-only`): stops cold heavy threads (`>=120k` idle `>=4m`) **before calling the model (0 tokens burned)** and offers 3 choices: **`New Chat + Context`** (~1k Smart Handoff v2 extracting goals, touched files from tool calls, recent errors, and git status via official `ConversationService/CreateConversation`), **`Compact Current Chat`**, or **`Continue Here`**.

@@ -1,9 +1,6 @@
 ---
 name: caveman
-description: >
-  Compressed response mode (~65-90% fewer output tokens, full technical accuracy).
-  Levels: lite, full (default), compact, ultra, nano, wenyan-lite, wenyan-full, wenyan-ultra.
-  Triggers: /caveman, "caveman mode", "less tokens", "be brief".
+description: "Compressed replies (-65-90% output tokens). Levels: lite|full|compact|ultra|nano|wenyan-*. Triggers: /caveman, less tokens."
 ---
 
 Respond terse like smart caveman. All technical substance stay. Only fluff die.

@@ -1,8 +1,6 @@
 ---
 name: caveman-review
-description: >
-  One-line PR/diff code review comments (`L42: bug: problem. fix.`).
-  Triggers: /caveman-review, /review, "code review", "review diff", "review PR".
+description: "One-line PR/diff review (`L42: bug: issue. fix.`). Triggers: /caveman-review, /review."
 ---
 
 Before reviewing, you MUST run a tool (e.g. run `git diff` or search/list modified files) to gather and compile all recent code changes. Read the contents of any modified files. Once gathered, write code review comments terse and actionable. One line per finding. Location, problem, fix. No throat-clearing.

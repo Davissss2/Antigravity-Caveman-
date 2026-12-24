@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "caveman": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/mcp/server.js"
+      ],
+      "tools": {
+        "caveman_scan": {
+          "eager": true
+        },
+        "caveman_check": {
+          "eager": true
+        }
+      }
+    }
+  }
+}

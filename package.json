@@ -1,268 +1,320 @@
 {
-  "name": "antigravity-caveman",
-  "displayName": "🦖 Antigravity Caveman",
-  "description": "Cut 45–70% of real AI quota burn in Antigravity IDE — token compression, live Prompt Cache Dashboard, USD savings estimator, Quota Guard hooks, and 0-token Cold-Cache Brake",
-  "version": "3.2.0",
-  "publisher": "Davissss2",
-  "license": "MIT",
-  "homepage": "https://github.com/Davissss2/Antigravity-Caveman-#readme",
-  "bugs": {
-    "url": "https://github.com/Davissss2/Antigravity-Caveman-/issues"
-  },
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/Davissss2/Antigravity-Caveman-.git"
-  },
-  "icon": "icon.png",
-  "galleryBanner": {
-    "color": "#181717",
-    "theme": "dark"
-  },
-  "engines": {
-    "vscode": "^1.60.0"
-  },
-  "categories": [
-    "Other",
-    "Machine Learning"
-  ],
-  "keywords": [
-    "caveman",
-    "tokens",
-    "compression",
-    "antigravity",
-    "prompt-caching",
-    "quota",
-    "ai",
-    "claude",
-    "gemini",
-    "dashboard",
-    "prompt-engineering"
-  ],
-  "activationEvents": [
-    "onStartupFinished"
-  ],
-  "main": "./extension.js",
-  "contributes": {
-    "commands": [
-      {
-        "command": "caveman.menu",
-        "title": "🦖 Caveman: Open Menu"
-      },
-      {
-        "command": "caveman.activate",
-        "title": "🦖 Caveman: Activate"
-      },
-      {
-        "command": "caveman.deactivate",
-        "title": "🛑 Caveman: Deactivate"
-      },
-      {
-        "command": "caveman.cycleIntensity",
-        "title": "🔁 Caveman: Cycle Intensity (compact / ultra / full / off)"
-      },
-      {
-        "command": "caveman.compressActiveFile",
-        "title": "🦖 Caveman: Compress Active File"
-      },
-      {
-        "command": "caveman.generateCommit",
-        "title": "🦖 Caveman: Generate Commit Message"
-      },
-      {
-        "command": "caveman.codeReview",
-        "title": "🦖 Caveman: Code Review"
-      },
-      {
-        "command": "caveman.openDashboard",
-        "title": "📈 Caveman: Open Quota Dashboard"
-      },
-      {
-        "command": "caveman.copySavingsCard",
-        "title": "📋 Caveman: Copy Savings Card"
-      },
-      {
-        "command": "caveman.showStats",
-        "title": "🦖 Caveman: Show Session Stats"
-      },
-      {
-        "command": "caveman.copyHandoff",
-        "title": "🔄 Caveman: Copy Fresh-Chat Handoff"
-      },
-      {
-        "command": "caveman.configureWatchdog",
-        "title": "🔕 Caveman: Configure Watchdog Alerts"
-      },
-      {
-        "command": "caveman.configureColdCache",
-        "title": "❄️ Caveman: Configure Cold-Cache Action"
-      },
-      {
-        "command": "caveman.toggleSilentMode",
-        "title": "🔇 Caveman: Toggle Silent Mode"
-      },
-      {
-        "command": "caveman.configureSkillsPreset",
-        "title": "📦 Caveman: Choose Installed Skills Preset"
-      },
-      {
-        "command": "caveman.auditOverhead",
-        "title": "🩺 Caveman: Audit Token Overhead"
-      },
-      {
-        "command": "caveman.trimSkillDescriptions",
-        "title": "✂️ Caveman: Trim Verbose Skill Descriptions"
-      },
-      {
-        "command": "caveman.installPlugin",
-        "title": "🛡️ Caveman: Install/Update Quota Guard Plugin"
-      }
-    ],
-    "menus": {
-      "explorer/context": [
-        {
-          "command": "caveman.compressActiveFile",
-          "when": "resourceExtname =~ /^\\.(md|txt|typ|tex)$/i",
-          "group": "modification"
-        }
-      ],
-      "editor/context": [
-        {
-          "command": "caveman.codeReview",
-          "when": "editorHasSelection",
-          "group": "1_modification"
-        }
-      ]
-    },
-    "configuration": {
-      "title": "Antigravity Caveman",
-      "properties": {
-        "antigravityCaveman.defaultIntensity": {
-          "type": "string",
-          "enum": ["lite", "full", "compact", "ultra", "nano", "wenyan-lite", "wenyan-full", "wenyan-ultra"],
-          "default": "full",
-          "description": "Default Caveman compression intensity."
-        },
-        "antigravityCaveman.silentMode": {
-          "type": "boolean",
-          "default": false,
-          "description": "Master silent mode: zero inline chat banners, zero routine pop-up toasts, and calm Status Bar without red/yellow highlights."
-        },
-        "antigravityCaveman.skills.preset": {
-          "type": "string",
-          "enum": ["minimal", "core", "all"],
-          "default": "core",
-          "description": "Caveman skills installed to ~/.gemini/config/skills: 'minimal' (caveman only), 'core' (caveman, commit, review — saves per-turn frontmatter tokens), or 'all' (all 7 skills)."
-        },
-        "antigravityCaveman.compress.mode": {
-          "type": "string",
-          "enum": ["auto", "local", "llm"],
-          "default": "auto",
-          "description": "Compression backend for Compress Active File: 'local' (pure Node.js offline, 0 tokens, no Python needed), 'llm' (Claude API/CLI), or 'auto'."
-        },
-        "antigravityCaveman.quotaGuard.enabled": {
-          "type": "boolean",
-          "default": true,
-          "description": "Enable PreToolUse Quota Guard blocking lockfiles, minified assets, huge unranged reads, and heavy-session direct images."
-        },
-        "antigravityCaveman.quotaGuard.maxUnrangedKB": {
-          "type": "number",
-          "default": 350,
-          "minimum": 50,
-          "description": "Maximum file size (KB) allowed for unranged read_file calls before Quota Guard blocks."
-        },
-        "antigravityCaveman.quotaGuard.maxDataDumpKB": {
-          "type": "number",
-          "default": 100,
-          "minimum": 20,
-          "description": "Maximum file size (KB) allowed for unranged data/log dumps (.log, .sql, .csv, .json, .jsonl, .xml, .svg, .har) before Quota Guard blocks."
-        },
-        "antigravityCaveman.quotaGuard.imageGuardSessionKB": {
-          "type": "number",
-          "default": 500,
-          "minimum": 100,
-          "description": "Session transcript size (KB) above which direct image reads are blocked to protect Prompt Cache (suggests subagent delegation)."
-        },
-        "antigravityCaveman.quotaGuard.allowPatterns": {
-          "type": "array",
-          "items": { "type": "string" },
-          "default": [],
-          "description": "Glob-like filename or path patterns always allowed by Quota Guard (e.g. 'fixtures/*.json', 'Cargo.lock')."
-        },
-        "antigravityCaveman.quotaGuard.extraBlockPatterns": {
-          "type": "array",
-          "items": { "type": "string" },
-          "default": [],
-          "description": "Extra glob-like filename or path patterns blocked by Quota Guard when read without small line bounds (e.g. 'generated/**', '*.snap')."
-        },
-        "antigravityCaveman.watchdog.enabled": {
-          "type": "boolean",
-          "default": true,
-          "description": "Enable zero-token PreInvocation Context Watchdog (/compact reminder via user_markdown)."
-        },
-        "antigravityCaveman.watchdog.verbosity": {
-          "type": "string",
-          "enum": ["quiet", "off", "verbose"],
-          "default": "quiet",
-          "description": "Inline chat alert level: 'quiet' (default: max 1 single-line alert at critical >255k context), 'off' (zero inline chat banners; Status Bar/Dashboard only), or 'verbose' (Tier 1, Tier 2, and Cache Drop alerts with cooldown)."
-        },
-        "antigravityCaveman.watchdog.tier1KB": {
-          "type": "number",
-          "default": 700,
-          "minimum": 100,
-          "description": "Transcript log size (KB) triggering Tier 1 /compact recommendation (verbose mode only)."
-        },
-        "antigravityCaveman.watchdog.tier2KB": {
-          "type": "number",
-          "default": 1150,
-          "minimum": 200,
-          "description": "Transcript log size (KB) triggering critical /compact reminder (~255k tokens)."
-        },
-        "antigravityCaveman.watchdog.turnWarn": {
-          "type": "number",
-          "default": 30,
-          "minimum": 5,
-          "description": "Invocation count triggering Tier 1 /compact recommendation (verbose mode only)."
-        },
-        "antigravityCaveman.watchdog.coldCacheAction": {
-          "type": "string",
-          "enum": ["off", "ask", "auto-new-chat", "warn-only"],
-          "default": "off",
-          "description": "Action when resuming a cold (>=4m idle) heavy session: 'off' (disabled by default), 'ask' (1-shot brake + interactive buttons), 'auto-new-chat' (automatic fresh-chat handoff, no popup), or 'warn-only' (silent reminder, never blocks)."
-        },
-        "antigravityCaveman.watchdog.coldBrakeEnabled": {
-          "type": "boolean",
-          "default": false,
-          "deprecationMessage": "Deprecated: use antigravityCaveman.watchdog.coldCacheAction instead.",
-          "description": "Legacy toggle (use watchdog.coldCacheAction instead)."
-        },
-        "antigravityCaveman.watchdog.coldBrakeMinTokens": {
-          "type": "number",
-          "default": 120000,
-          "minimum": 50000,
-          "description": "Minimum live context tokens required before the 1-shot Cold-Cache Brake activates on an idle session."
-        },
-        "antigravityCaveman.watchdog.autoHandoffEnabled": {
-          "type": "boolean",
-          "default": false,
-          "deprecationMessage": "Deprecated: set antigravityCaveman.watchdog.coldCacheAction to 'auto-new-chat' instead.",
-          "description": "Legacy toggle (set watchdog.coldCacheAction to 'auto-new-chat' instead)."
-        },
-        "antigravityCaveman.statusBar.showSessionSize": {
-          "type": "boolean",
-          "default": true,
-          "description": "Show approximate active session token size badge in the Status Bar (updated passively on focus)."
-        },
-        "antigravityCaveman.statusBar.highlightHealth": {
-          "type": "boolean",
-          "default": false,
-          "description": "Highlight Status Bar background red/yellow on heavy or cold sessions (disabled by default for a quieter UI)."
-        }
-      }
-    }
-  },
-  "scripts": {
-    "lint": "node --check extension.js && node --check lib/core.js && node --check lib/config.js && node --check lib/modes.js && node --check lib/transcript.js && node --check lib/quota.js && node --check lib/watchdog.js && node --check lib/compress.js && node --check lib/audit.js && node --check lib/savings.js && node --check lib/dashboard.js && node --check hooks/quota-guard.js && node --check hooks/context-watchdog.js && node --check test/core.test.js",
-    "test": "node --test test/*.test.js",
-    "package": "npx --yes @vscode/vsce package"
-  }
+	"name": "antigravity-caveman",
+	"displayName": "🦖 Antigravity Caveman",
+	"description": "Cut 45–70% of real AI quota burn in Antigravity IDE — token compression, live Prompt Cache Dashboard, USD savings estimator, Quota Guard hooks, and 0-token Cold-Cache Brake",
+	"version": "3.5.0",
+	"publisher": "Davissss2",
+	"license": "MIT",
+	"homepage": "https://github.com/Davissss2/Antigravity-Caveman-#readme",
+	"bugs": {
+		"url": "https://github.com/Davissss2/Antigravity-Caveman-/issues"
+	},
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/Davissss2/Antigravity-Caveman-.git"
+	},
+	"icon": "icon.png",
+	"galleryBanner": {
+		"color": "#181717",
+		"theme": "dark"
+	},
+	"engines": {
+		"vscode": "^1.60.0"
+	},
+	"categories": [
+		"Other",
+		"Machine Learning"
+	],
+	"keywords": [
+		"caveman",
+		"tokens",
+		"compression",
+		"antigravity",
+		"prompt-caching",
+		"quota",
+		"ai",
+		"claude",
+		"gemini",
+		"dashboard",
+		"prompt-engineering"
+	],
+	"activationEvents": [
+		"onStartupFinished"
+	],
+	"main": "./extension.js",
+	"contributes": {
+		"commands": [
+			{
+				"command": "caveman.menu",
+				"title": "🦖 Caveman: Open Menu"
+			},
+			{
+				"command": "caveman.activate",
+				"title": "🦖 Caveman: Activate"
+			},
+			{
+				"command": "caveman.deactivate",
+				"title": "🛑 Caveman: Deactivate"
+			},
+			{
+				"command": "caveman.cycleIntensity",
+				"title": "🔁 Caveman: Cycle Intensity (compact / ultra / full / off)"
+			},
+			{
+				"command": "caveman.compressActiveFile",
+				"title": "🦖 Caveman: Compress Active File"
+			},
+			{
+				"command": "caveman.generateCommit",
+				"title": "🦖 Caveman: Generate Commit Message"
+			},
+			{
+				"command": "caveman.codeReview",
+				"title": "🦖 Caveman: Code Review"
+			},
+			{
+				"command": "caveman.openDashboard",
+				"title": "📈 Caveman: Open Quota Dashboard"
+			},
+			{
+				"command": "caveman.copySavingsCard",
+				"title": "📋 Caveman: Copy Savings Card"
+			},
+			{
+				"command": "caveman.showStats",
+				"title": "🦖 Caveman: Show Session Stats"
+			},
+			{
+				"command": "caveman.copyHandoff",
+				"title": "🔄 Caveman: Copy Fresh-Chat Handoff"
+			},
+			{
+				"command": "caveman.configureWatchdog",
+				"title": "🔕 Caveman: Configure Watchdog Alerts"
+			},
+			{
+				"command": "caveman.configureColdCache",
+				"title": "❄️ Caveman: Configure Cold-Cache Action"
+			},
+			{
+				"command": "caveman.toggleSilentMode",
+				"title": "🔇 Caveman: Toggle Silent Mode"
+			},
+			{
+				"command": "caveman.configureSkillsPreset",
+				"title": "📦 Caveman: Choose Installed Skills Preset"
+			},
+			{
+				"command": "caveman.auditOverhead",
+				"title": "🩺 Caveman: Audit Token Overhead"
+			},
+			{
+				"command": "caveman.compressHeavyRules",
+				"title": "🗜️ Caveman: Compress Heavy Always-On Rules"
+			},
+			{
+				"command": "caveman.trimSkillDescriptions",
+				"title": "✂️ Caveman: Trim Verbose Skill Descriptions"
+			},
+			{
+				"command": "caveman.installPlugin",
+				"title": "🛡️ Caveman: Install/Update Quota Guard Plugin"
+			}
+		],
+		"menus": {
+			"explorer/context": [
+				{
+					"command": "caveman.compressActiveFile",
+					"when": "resourceExtname =~ /^\\.(md|txt|typ|tex)$/i",
+					"group": "modification"
+				}
+			],
+			"editor/context": [
+				{
+					"command": "caveman.codeReview",
+					"when": "editorHasSelection",
+					"group": "1_modification"
+				}
+			]
+		},
+		"configuration": {
+			"title": "Antigravity Caveman",
+			"properties": {
+				"antigravityCaveman.defaultIntensity": {
+					"type": "string",
+					"enum": [
+						"lite",
+						"full",
+						"compact",
+						"ultra",
+						"nano",
+						"wenyan-lite",
+						"wenyan-full",
+						"wenyan-ultra"
+					],
+					"default": "full",
+					"description": "Default Caveman compression intensity."
+				},
+				"antigravityCaveman.silentMode": {
+					"type": "boolean",
+					"default": false,
+					"description": "Master silent mode: zero inline chat banners, zero routine pop-up toasts, and calm Status Bar without red/yellow highlights."
+				},
+				"antigravityCaveman.skills.preset": {
+					"type": "string",
+					"enum": [
+						"none",
+						"minimal",
+						"core",
+						"all"
+					],
+					"default": "core",
+					"description": "Caveman skills installed to ~/.gemini/config/skills: 'none' (0 frontmatter tokens/turn — control via Status Bar/Dashboard), 'minimal' (caveman only), 'core' (caveman, commit, review — default), or 'all' (all 7 skills)."
+				},
+				"antigravityCaveman.compress.mode": {
+					"type": "string",
+					"enum": [
+						"local",
+						"auto",
+						"llm"
+					],
+					"default": "local",
+					"description": "Compression backend for Compress Active File: 'local' (default — pure Node.js offline, <5ms, 0 tokens, zero subprocess spawns), 'auto', or 'llm' (Claude API/CLI)."
+				},
+				"antigravityCaveman.mcp.enabled": {
+					"type": "boolean",
+					"default": true,
+					"description": "Enable ultra-lean zero-dependency Caveman MCP server (caveman_scan + caveman_check, <240 tokens schema, 6 KB output cap). Turning this off clears plugin mcp_config.json (0 tool schemas)."
+				},
+				"antigravityCaveman.sessionMap.enabled": {
+					"type": "boolean",
+					"default": true,
+					"description": "Enable 1-shot SessionStart micro repo-map (~200 tokens cached for the whole chat: stack, layout, git branch/dirty count) to eliminate initial exploration turns."
+				},
+				"antigravityCaveman.quotaGuard.enabled": {
+					"type": "boolean",
+					"default": true,
+					"description": "Enable PreToolUse Quota Guard blocking lockfiles, minified assets, huge unranged reads, and heavy-session direct images."
+				},
+				"antigravityCaveman.quotaGuard.largeReadAction": {
+					"type": "string",
+					"enum": [
+						"clamp",
+						"deny"
+					],
+					"default": "clamp",
+					"description": "How Quota Guard handles large unranged/oversized text reads (>80 KB files, >48 KB dumps, >64 KB generated): 'clamp' (auto-rewrites StartLine/EndLine to 200 lines in 1 turn via PreToolUse overwrite) or 'deny' (hard blocks)."
+				},
+				"antigravityCaveman.quotaGuard.pdfTextFirst": {
+					"type": "boolean",
+					"default": true,
+					"description": "Rewrite read_file PDF/document calls without explicit DocumentOptions.ContentLayers to ['page_text'] (saves ~85% tokens and preserves Prompt Cache; never injects StartLine/EndLine on binary docs)."
+				},
+				"antigravityCaveman.quotaGuard.maxUnrangedKB": {
+					"type": "number",
+					"default": 80,
+					"minimum": 24,
+					"description": "Maximum text file size (KB) allowed for unranged read_file calls before Quota Guard clamps/blocks."
+				},
+				"antigravityCaveman.quotaGuard.maxDataDumpKB": {
+					"type": "number",
+					"default": 48,
+					"minimum": 16,
+					"description": "Maximum file size (KB) allowed for unranged data/log dumps (.log, .sql, .csv, .json, .jsonl, .xml, .svg, .har) before Quota Guard clamps/blocks."
+				},
+				"antigravityCaveman.quotaGuard.imageGuardSessionKB": {
+					"type": "number",
+					"default": 500,
+					"minimum": 100,
+					"description": "Session transcript size (KB) above which direct image reads are blocked to protect Prompt Cache (suggests subagent delegation)."
+				},
+				"antigravityCaveman.quotaGuard.allowPatterns": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					},
+					"default": [],
+					"description": "Glob-like filename or path patterns always allowed by Quota Guard (e.g. 'fixtures/*.json', 'Cargo.lock')."
+				},
+				"antigravityCaveman.quotaGuard.extraBlockPatterns": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					},
+					"default": [],
+					"description": "Extra glob-like filename or path patterns blocked by Quota Guard when read without small line bounds (e.g. 'generated/**', '*.snap')."
+				},
+				"antigravityCaveman.watchdog.enabled": {
+					"type": "boolean",
+					"default": true,
+					"description": "Enable zero-token PreInvocation Context Watchdog hook. Turning this off sets enabled:false in hooks.json (0ms spawn overhead)."
+				},
+				"antigravityCaveman.watchdog.modeSync": {
+					"type": "boolean",
+					"default": true,
+					"description": "Sync mid-session intensity changes into active chats via a 1-shot systemMessage on turn start (invocationNum=0)."
+				},
+				"antigravityCaveman.watchdog.verbosity": {
+					"type": "string",
+					"enum": [
+						"quiet",
+						"off",
+						"verbose"
+					],
+					"default": "quiet",
+					"description": "Inline chat alert level: 'quiet' (default: max 1 single-line alert at critical >255k context), 'off' (zero inline chat banners; Status Bar/Dashboard only), or 'verbose' (Tier 1, Tier 2, and Cache Drop alerts with cooldown)."
+				},
+				"antigravityCaveman.watchdog.tier1KB": {
+					"type": "number",
+					"default": 700,
+					"minimum": 100,
+					"description": "Transcript log size (KB) triggering Tier 1 /compact recommendation (verbose mode only)."
+				},
+				"antigravityCaveman.watchdog.tier2KB": {
+					"type": "number",
+					"default": 1150,
+					"minimum": 200,
+					"description": "Transcript log size (KB) triggering critical /compact reminder (~255k tokens)."
+				},
+				"antigravityCaveman.watchdog.turnWarn": {
+					"type": "number",
+					"default": 30,
+					"minimum": 5,
+					"description": "Invocation count triggering Tier 1 /compact recommendation (verbose mode only)."
+				},
+				"antigravityCaveman.watchdog.coldCacheAction": {
+					"type": "string",
+					"enum": [
+						"off",
+						"ask",
+						"auto-new-chat",
+						"warn-only"
+					],
+					"default": "off",
+					"description": "Action when resuming a cold (>=4m idle) heavy session: 'off' (disabled by default), 'ask' (1-shot brake + interactive buttons), 'auto-new-chat' (automatic fresh-chat handoff, no popup), or 'warn-only' (silent reminder, never blocks)."
+				},
+				"antigravityCaveman.watchdog.coldBrakeMinTokens": {
+					"type": "number",
+					"default": 120000,
+					"minimum": 50000,
+					"description": "Minimum live context tokens required before the 1-shot Cold-Cache Brake activates on an idle session."
+				},
+				"antigravityCaveman.statusBar.showSessionSize": {
+					"type": "boolean",
+					"default": true,
+					"description": "Show approximate active session token size badge in the Status Bar (updated passively on focus)."
+				},
+				"antigravityCaveman.statusBar.highlightHealth": {
+					"type": "boolean",
+					"default": false,
+					"description": "Highlight Status Bar background red/yellow on heavy or cold sessions (disabled by default for a quieter UI)."
+				}
+			}
+		}
+	},
+	"scripts": {
+		"lint": "node --check extension.js && node --check lib/core.js && node --check lib/config.js && node --check lib/modes.js && node --check lib/transcript.js && node --check lib/quota.js && node --check lib/watchdog.js && node --check lib/compress.js && node --check lib/audit.js && node --check lib/savings.js && node --check lib/dashboard.js && node --check lib/snapshot.js && node --check lib/mcp.js && node --check hooks/quota-guard.js && node --check hooks/context-watchdog.js && node --check hooks/session-start.js && node --check mcp/server.js && node --check test/core.test.js",
+		"test": "node --test test/*.test.js",
+		"package": "npx --yes @vscode/vsce package"
+	}
 }

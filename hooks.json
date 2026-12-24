@@ -1,4 +1,14 @@
 {
+  "caveman-session-map": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./hooks/session-start.js",
+        "timeout": 4
+      }
+    ]
+  },
   "caveman-quota-guard": {
     "enabled": true,
     "PreToolUse": [

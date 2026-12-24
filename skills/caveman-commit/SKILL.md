@@ -1,8 +1,6 @@
 ---
 name: caveman-commit
-description: >
-  Terse Conventional Commits message generator (<=50 char subject, body only for non-obvious why).
-  Triggers: /caveman-commit, /commit, "write a commit", "commit message".
+description: "Terse Conventional Commits (<=50ch subject, why-only body). Triggers: /caveman-commit, /commit."
 ---
 
 Before writing, you MUST run a tool (e.g. run `git diff --cached`) to gather and compile all currently staged changes. If no changes are staged, run `git status` or check unstaged changes. Once gathered, write commit messages terse and exact. Conventional Commits format. No fluff. Why over what.

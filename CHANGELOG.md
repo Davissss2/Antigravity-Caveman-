@@ -1,5 +1,71 @@
 # Changelog
 
+## 3.5.0
+
+- **Zero-Dependency Ultra-Lean MCP Server (`mcp/server.js`, `lib/mcp.js`, `mcp_config.json`)**:
+  - Ships 2 high-leverage eager tools (<240 tokens schema total, 6 KB hard output cap, zero npm dependencies, zero extra `AGENTS.md` bloat):
+    - `caveman_scan`: 1-call batched read-only repo probe (`tree`, `grep` with `rg` fast-path + Node fallback, multi-language `outline`, bounded `slices`, and lockfile-filtered `git`), replacing 4–6 sequential shell/read turns.
+    - `caveman_check`: runs up to 6 `lint`/`test`/`build` commands in parallel, collapses passing output to 1 line, returns condensed failures only, and blocks destructive commands (`rm -rf`, `git push`, `git reset --hard`, `DROP TABLE`, etc.).
+- **1-Shot `SessionStart` Repo Micro-Map & Subagent Routing (`hooks/session-start.js`, `lib/snapshot.js`, `lib/modes.js`)**:
+  - Injects a compact ~200-token workspace map once at session startup (stack, 2-level layout, npm scripts, git branch/dirty count) — cached for the entire session to skip initial exploration turns.
+  - Added 1-line speed/quota routing hint inside Caveman's `AGENTS.md` block (batch via `caveman_scan`, verify via `caveman_check`, delegate broad scans/images to `flash` subagent).
+- **1-Click Dashboard Toggles (`lib/dashboard.js`, `extension.js`, `package.json`)**:
+  - Added `MCP Scan/Check` (`antigravityCaveman.mcp.enabled`) and `Session Map` (`antigravityCaveman.sessionMap.enabled`) toggles in Dashboard & Settings, syncing `mcp_config.json` and `hooks.json` directly (0 schemas / 0 spawns when OFF).
+
+## 3.4.0
+
+- **Quota Guard v2 — PDF Text-First, Media Fix & Realistic Thresholds (`lib/quota.js`, `hooks/quota-guard.js`, `lib/config.js`)**:
+  - Fixed critical bug injecting invalid `StartLine`/`EndLine` onto PDFs, spreadsheets, and native audio/video files (which broke `read_file` and caused token-burning retry loops).
+  - Added `antigravityCaveman.quotaGuard.pdfTextFirst` (default `true`): rewrites `read_file` PDF/DOCX/PPTX calls without explicit `DocumentOptions.ContentLayers` to `["page_text"]` (up to 10 pages), saving ~85% tokens and protecting Prompt Cache; downgrades explicit `page_image` / spreadsheet `visual` layers to `MediaResolution: "low"` in heavy sessions.
+  - Lowered default unranged text clamp thresholds to match `read_file`'s 46 KB / 800-line ceiling (`maxUnrangedKB: 80`, `maxDataDumpKB: 48`, `maxGeneratedBytes: 64 KB`).
+  - Fixed `.cavemanignore` workspace lookup to read Antigravity's `payload.cwd` / `payload.workspacePaths[0]` and added `PLUGIN_DATA` persistence for `guard-stats.json`.
+- **Zero-Spawn Hook Sync & `PreInvocation` Fast-Exit (`hooks/context-watchdog.js`, `extension.js`, `lib/modes.js`)**:
+  - `writePluginConfigFile()` now syncs `enabled` flags directly into installed `hooks.json` so disabled hooks incur **0 Node.js process spawns (0 ms)** and upgrades never re-enable disabled hooks.
+  - Added zero-I/O fast-exit in `context-watchdog.js` on intra-turn tool loops (`invocationNum > 0` with `initialNumSteps`), sampling context growth only every 5th round and skipping `modeSync`/`coldCache` until the next turn (`invocationNum === 0`).
+  - Fixed mid-session `modeSync` detection on Turn 2+ when Antigravity resets `invocationNum` to `0` (`initialNumSteps > 0`).
+- **Leaner Fixed Overhead & Actionable Quota Tools (`lib/audit.js`, `lib/savings.js`, `lib/dashboard.js`, `lib/modes.js`, `extension.js`, `skills/`)**:
+  - Tightened `AGENTS.md` Caveman block and trimmed core skill YAML descriptions; added `skillsPreset: "none"` (0 skill frontmatter tokens/turn).
+  - Defaulted `compress.mode` to `'local'` (pure Node.js offline, <5 ms, zero `claude`/`python` subprocess probes) and removed deprecated legacy Cold-Cache toggles.
+  - Fixed `lib/audit.js` counting disabled plugins from `config.json`, added active hot-path hook detection, and added 1-click `Compress Heavy Always-On Rules` (`caveman.compressHeavyRules`).
+  - Added Dashboard `Quota Burn Split & Next Best Action` widget, inline 1-click hook toggles, always-on passive `· cold` Status Bar badge, updated Gemini 4 `Neon` (`$3/$0.15/$15`) and `Hydrogen` (`$1.50/$0.075/$7.50`) reference pricing, and fixed `Show Session Stats` omitting `clampedCount`.
+
+## 3.3.1
+
+- **Cache-Write Telemetry, Audit Dedupe & Cross-Platform CI (`lib/transcript.js`, `lib/savings.js`, `lib/audit.js`, `extension.js`, `.github/workflows/ci.yml`)**:
+  - Wired `cache_creation_input_tokens` / `cacheWriteTokens` end-to-end across transcript parsing, tail metrics, multi-session aggregation, and Claude 1.25x spend estimation.
+  - Deduplicated pure overhead audit logic between sync and async paths in `lib/audit.js`.
+  - Expanded GitHub CI to an `ubuntu-latest` + `windows-latest` matrix with automated `vsce ls` leak checking.
+
+## 3.3.0
+
+- **Quota Guard Auto-Clamp & Security (`lib/quota.js`, `hooks/quota-guard.js`, `hooks/context-watchdog.js`, `lib/config.js`, `package.json`)**:
+  - Added `antigravityCaveman.quotaGuard.largeReadAction` (`clamp` default | `deny`): auto-clamps large unranged or `>200`-line text reads (`large_file`, `datadump`, `generated`) to 200 lines via `PreToolUse` `overwrite` (saving a retry turn) and tracks `clampedCount` in `guard-stats.json`.
+  - Hardened minified/map blocking (`*.min.js`, `*.min.css`, `*.bundle.js`, `*.map`) to block even 1-line ranged reads.
+  - Security: stopped persisting `ANTIGRAVITY_CSRF_TOKEN` in `cold-brake-signal.json` on disk (POSIX `0o600` is ignored on Windows ACLs); extension uses in-memory env token when available or falls back to clipboard handoff.
+- **Dashboard Incremental Refresh & 1-Click Allow (`lib/dashboard.js`, `extension.js`)**:
+  - Switched Dashboard updates to `webview.postMessage` body patching (`buildDashboardBodyHtml`) preserving scroll position and eliminating full-DOM reload flicker.
+  - Added `Recent Quota Guard Activity` panel showing recent `DENY`/`CLAMP` events with 1-click `Allow` (writes to `.cavemanignore` or global `quotaGuard.allowPatterns`).
+- **Pricing Expansion (`lib/savings.js`)**:
+  - Added `helium` and `orchestrator` model aliases plus optional `cacheWriteTokens` cost accounting (1.25x input on Claude).
+
+## 3.2.1
+
+- **Hook & Lifecycle Hardening (`hooks/context-watchdog.js`, `extension.js`, `lib/quota.js`)**:
+  - Fixed mid-chat mode switches being silently dropped after a Cold-Cache Brake when `AGENTS.md` mtime was >2s old: deferring `modeSync` now preserves `agentsMtimeMs`, `agentsSize`, and `agentsPath` alongside `lastIntensity`.
+  - Made `cold-brake-signal.json` writes atomic (`tmp` + `renameSync`) and added automatic >30s TTL pruning in both `context-watchdog.js` and `extension.js` activation so unclaimed signals never linger on disk.
+  - Fixed `startColdBrakeWatcher` leaking `context.subscriptions` disposables and orphan debounce timers across repeated configuration changes.
+  - Expanded `autoSyncInstalledPlugin` self-healing checks to cover all 6 hook/core submodules (`config.js`, `modes.js`, `quota.js`, `savings.js`, `transcript.js`, `watchdog.js`).
+  - Made `recordQuotaGuardBlock` writes to `guard-stats.json` atomic to prevent JSON corruption under parallel `read_file` bursts.
+- **Pricing, Watchdog & Version Polish (`lib/savings.js`, `lib/watchdog.js`, `lib/dashboard.js`)**:
+  - Reordered `gpt-frontier` ahead of `gemini-pro` so `gpt-*-pro` / `o3-pro` no longer collide with Gemini Pro, added `hydrogen` / `carbon` model matching, and updated Opus reference pricing to `$5/$0.50/$25`.
+  - Respected `watchdog.verbosity = 'off'` on inline `Idle Cache` banners when `coldCacheAction` is active below the brake threshold.
+  - Replaced hardcoded version fallbacks in `lib/dashboard.js` and `extension.js` with dynamic `package.json` lookup.
+
+## 3.2.0
+
+- **Faster Hooks, Silent Mode & Skills Presets (`hooks/`, `lib/`, `extension.js`, `package.json`)**:
+  - Added master Silent Mode (`antigravityCaveman.silentMode`), Skills Preset selector (`minimal` / `core` / `all`), faster hook cold-start paths (mtime fast-path + lazy transcript loading), async transcript/overhead caching, and CI/Release workflow hardening.
+
 ## 3.1.1
 
 - **Quiet-by-Default Watchdog (`antigravityCaveman.watchdog.verbosity`, `lib/watchdog.js`, `extension.js`, `lib/dashboard.js`)**:

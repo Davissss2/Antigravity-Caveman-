@@ -67,7 +67,12 @@ const {
   formatSessionBadge,
   getSessionHealthLevel,
   DIFF_EXCLUDE_PATHSPECS,
-  capDiffOutput
+  capDiffOutput,
+  buildWorkspaceSnapshot,
+  CAVEMAN_TOOL_DEFS,
+  isDestructiveCommand,
+  runCavemanScan,
+  runCavemanCheck
 } = require('../lib/core');
 
 test('buildCavemanBlock includes markers, valid intensity, and stays compact (<150 est tokens)', () => {
@@ -228,11 +233,12 @@ test('checkReadFileQuota blocks direct image reads only in heavy sessions to pro
   );
   assert.equal(heavyByTokens.decision, 'deny');
 
-  // Data/log dump guard blocks >100KB unranged dumps, allows small json and ranged reads
-  assert.equal(checkReadFileQuota({ Path: '/repo/dump.sql' }, () => 150 * 1024).decision, 'deny');
-  assert.equal(checkReadFileQuota({ Path: '/repo/dump.sql', StartLine: 1, EndLine: 100 }, () => 150 * 1024).decision, 'allow');
+  // Data/log dump guard blocks >48KB unranged dumps, allows small json, normal <=80KB code, and ranged reads
+  assert.equal(checkReadFileQuota({ Path: '/repo/dump.sql' }, () => 60 * 1024).decision, 'deny');
+  assert.equal(checkReadFileQuota({ Path: '/repo/dump.sql', StartLine: 1, EndLine: 100 }, () => 60 * 1024).decision, 'allow');
   assert.equal(checkReadFileQuota({ Path: '/repo/package.json' }, () => 5 * 1024).decision, 'allow');
-  assert.equal(checkReadFileQuota({ Path: '/repo/app.js' }, () => 150 * 1024).decision, 'allow');
+  assert.equal(checkReadFileQuota({ Path: '/repo/app.js' }, () => 50 * 1024).decision, 'allow');
+  assert.equal(checkReadFileQuota({ Path: '/repo/app.js' }, () => 95 * 1024).decision, 'deny');
 });
 
 test('hooks/quota-guard.js outputs explicit decision:allow for permitted reads and deny for blocked files', () => {
@@ -1350,11 +1356,11 @@ test('getSkillsForPreset trims default skill catalog overhead and normalizes unk
   assert.equal(DEFAULT_PLUGIN_CONFIG.statusBarHighlightHealth, false);
 });
 
-test('Quota Guard exempts common config JSON files from 100KB dump cap and honors .cavemanignore', () => {
-  // Common config JSON >100KB but <350KB is allowed; arbitrary data JSON >100KB is blocked
-  assert.equal(checkReadFileQuota({ Path: '/repo/package.json' }, () => 140 * 1024).decision, 'allow');
-  assert.equal(checkReadFileQuota({ Path: '/repo/tsconfig.json' }, () => 140 * 1024).decision, 'allow');
-  assert.equal(checkReadFileQuota({ Path: '/repo/data-export.json' }, () => 140 * 1024).decision, 'deny');
+test('Quota Guard exempts common config JSON files from 48KB dump cap and honors .cavemanignore', () => {
+  // Common config JSON >48KB but <80KB is allowed; arbitrary data JSON >48KB is blocked
+  assert.equal(checkReadFileQuota({ Path: '/repo/package.json' }, () => 60 * 1024).decision, 'allow');
+  assert.equal(checkReadFileQuota({ Path: '/repo/tsconfig.json' }, () => 60 * 1024).decision, 'allow');
+  assert.equal(checkReadFileQuota({ Path: '/repo/data-export.json' }, () => 60 * 1024).decision, 'deny');
 
   // .cavemanignore allows project-specific files through quota-guard hook
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'caveman-ignore-'));
@@ -1596,8 +1602,10 @@ test('context-watchdog preserves modeSync after Cold-Cache Brake even with settl
 test('pricing avoids gpt-pro collision, supports hydrogen/carbon, watchdog off silences idle banner, and atomic guard stats leave no tmp files', () => {
   assert.equal(resolvePricingProfile('gpt-5-pro').id, 'gpt-frontier');
   assert.equal(resolvePricingProfile('o3-pro').id, 'gpt-frontier');
-  assert.equal(resolvePricingProfile('hydrogen-fast').id, 'gemini-flash');
-  assert.equal(resolvePricingProfile('carbon-high').id, 'gemini-pro');
+  assert.equal(resolvePricingProfile('hydrogen-fast').id, 'gemini-4-hydrogen');
+  assert.equal(resolvePricingProfile('gemini-4-neon-high').id, 'gemini-4-neon');
+  assert.equal(resolvePricingProfile('carbon-high').id, 'gemini-4-neon');
+  assert.equal(resolvePricingProfile('helium-medium').id, 'gemini-flash');
   assert.equal(resolvePricingProfile('claude-opus-4-6').output, 25.0);
 
   const now = Date.parse('2026-12-01T08:10:00Z');
@@ -1629,4 +1637,356 @@ test('pricing avoids gpt-pro collision, supports hydrogen/carbon, watchdog off s
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('Quota Guard v3.4 rewrites PDFs to page_text, protects media/spreadsheets from StartLine clamp, and honors payload.cwd', () => {
+  // PDF without ContentLayers -> clamped to page_text, NEVER StartLine/EndLine
+  const pdfVerdict = checkReadFileQuota(
+    { Path: '/docs/FRA 2633614.pdf' },
+    () => 900 * 1024,
+    { largeReadAction: 'clamp', pdfTextFirst: true }
+  );
+  assert.equal(pdfVerdict.decision, 'allow');
+  assert.equal(pdfVerdict.clamped, true);
+  assert.equal(pdfVerdict.category, 'pdf_text');
+  assert.deepEqual(pdfVerdict.overwrite.DocumentOptions.ContentLayers, ['page_text']);
+  assert.equal(pdfVerdict.overwrite.StartLine, undefined);
+  assert.equal(pdfVerdict.overwrite.EndLine, undefined);
+
+  // Explicit page_image in light session -> allowed intact; heavy session -> downgraded to low res
+  const pdfImgLight = checkReadFileQuota(
+    { Path: '/docs/spec.pdf', DocumentOptions: { ContentLayers: ['page_image'], StartPage: 1, EndPage: 3 } },
+    () => 900 * 1024,
+    { contextTokens: 40000 }
+  );
+  assert.equal(pdfImgLight.decision, 'allow');
+  assert.equal(pdfImgLight.clamped, undefined);
+
+  const pdfImgHeavy = checkReadFileQuota(
+    { Path: '/docs/spec.pdf', DocumentOptions: { ContentLayers: ['page_image'], StartPage: 1, EndPage: 10 } },
+    () => 900 * 1024,
+    { contextTokens: 150000 }
+  );
+  assert.equal(pdfImgHeavy.decision, 'allow');
+  assert.equal(pdfImgHeavy.clamped, true);
+  assert.equal(pdfImgHeavy.overwrite.DocumentOptions.MediaResolution, 'low');
+  assert.equal(pdfImgHeavy.overwrite.DocumentOptions.EndPage, 5);
+
+  // Spreadsheets and native audio/video NEVER get StartLine/EndLine or binary block
+  for (const mediaPath of ['/data/report.xlsx', '/media/clip.mp4', '/media/call.mp3', '/media/demo.webm']) {
+    const res = checkReadFileQuota({ Path: mediaPath }, () => 2 * 1024 * 1024, { largeReadAction: 'clamp' });
+    assert.equal(res.decision, 'allow', `${mediaPath} should be allowed`);
+    assert.equal(res.overwrite, undefined, `${mediaPath} must not receive StartLine/EndLine`);
+  }
+
+  // Text files >80KB auto-clamp to 200 lines in clamp mode
+  const bigCode = checkReadFileQuota({ Path: '/repo/src/big.ts' }, () => 95 * 1024, { largeReadAction: 'clamp' });
+  assert.equal(bigCode.decision, 'allow');
+  assert.equal(bigCode.clamped, true);
+  assert.deepEqual(bigCode.overwrite, { StartLine: 1, EndLine: 200 });
+
+  // Hook resolves .cavemanignore using Antigravity's payload.cwd and stores stats in PLUGIN_DATA
+  const hookPath = path.join(__dirname, '..', 'hooks', 'quota-guard.js');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'caveman-cwd-ignore-'));
+  try {
+    const wsDir = path.join(tmp, 'ws');
+    const pluginDataDir = path.join(tmp, 'pdata');
+    const nested = path.join(wsDir, 'a', 'b', 'c', 'd', 'e', 'f', 'g');
+    fs.mkdirSync(nested, { recursive: true });
+    fs.writeFileSync(path.join(wsDir, '.cavemanignore'), 'allowed.pdf\n', 'utf-8');
+    const allowedPdf = path.join(nested, 'allowed.pdf');
+    const guardedPdf = path.join(nested, 'invoice.pdf');
+    fs.writeFileSync(allowedPdf, 'x'.repeat(200 * 1024));
+    fs.writeFileSync(guardedPdf, 'x'.repeat(200 * 1024));
+
+    const rAllow = cp.spawnSync(process.execPath, [hookPath], {
+      input: JSON.stringify({ toolCall: { args: { Path: allowedPdf } }, cwd: wsDir }),
+      env: { ...process.env, PLUGIN_DATA: pluginDataDir },
+      encoding: 'utf-8'
+    });
+    assert.equal(rAllow.status, 0);
+    assert.deepEqual(JSON.parse(rAllow.stdout), { decision: 'allow' });
+
+    const rClamp = cp.spawnSync(process.execPath, [hookPath], {
+      input: JSON.stringify({ toolCall: { args: { Path: guardedPdf } }, cwd: wsDir }),
+      env: { ...process.env, PLUGIN_DATA: pluginDataDir },
+      encoding: 'utf-8'
+    });
+    assert.equal(rClamp.status, 0);
+    const parsed = JSON.parse(rClamp.stdout);
+    assert.equal(parsed.decision, 'allow');
+    assert.deepEqual(parsed.overwrite.DocumentOptions.ContentLayers, ['page_text']);
+    const stats = readQuotaGuardStats(path.join(pluginDataDir, 'guard-stats.json'));
+    assert.equal(stats.clampedCount, 1);
+    assert.equal(stats.byCategory.pdf_text, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('context-watchdog v3.4 fast-exits on intra-turn tool loops (invocationNum 1..4) and syncs mode on invocationNum 0 with initialNumSteps', () => {
+  const hookPath = path.join(__dirname, '..', 'hooks', 'context-watchdog.js');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'caveman-fastloop-'));
+  try {
+    const agentsPath = path.join(tmp, 'AGENTS.md');
+    const pluginDataDir = path.join(tmp, 'pdata');
+    const convId = `fastloop-${Date.now()}`;
+    fs.writeFileSync(agentsPath, buildCavemanBlock('full'), 'utf-8');
+    const env = { ...process.env, CAVEMAN_AGENTS_PATH: agentsPath, PLUGIN_DATA: pluginDataDir, CAVEMAN_COLD_CACHE_ACTION: 'off' };
+
+    // Turn 1 start (invocationNum 0) seeds state
+    const t1 = cp.spawnSync(process.execPath, [hookPath], {
+      input: JSON.stringify({ conversationId: convId, invocationNum: 0, initialNumSteps: 0 }),
+      env,
+      encoding: 'utf-8'
+    });
+    assert.equal(t1.status, 0);
+    assert.deepEqual(JSON.parse(t1.stdout), {});
+
+    // Switch mode during tool loop: invocationNum 1..4 fast-exit with {} (zero disk I/O)
+    fs.writeFileSync(agentsPath, buildCavemanBlock('compact'), 'utf-8');
+    for (const inv of [1, 2, 3, 4]) {
+      const loopRes = cp.spawnSync(process.execPath, [hookPath], {
+        input: JSON.stringify({ conversationId: convId, invocationNum: inv, initialNumSteps: inv * 2 }),
+        env,
+        encoding: 'utf-8'
+      });
+      assert.equal(loopRes.status, 0);
+      assert.deepEqual(JSON.parse(loopRes.stdout), {});
+    }
+
+    // Turn 2 start (invocationNum 0, initialNumSteps 10) delivers the mode switch immediately
+    const t2 = cp.spawnSync(process.execPath, [hookPath], {
+      input: JSON.stringify({ conversationId: convId, invocationNum: 0, initialNumSteps: 10 }),
+      env,
+      encoding: 'utf-8'
+    });
+    assert.equal(t2.status, 0);
+    const out2 = JSON.parse(t2.stdout);
+    assert.equal(out2.injectSteps.length, 1);
+    assert.ok(out2.injectSteps[0].systemMessage.systemMessage.includes('`compact`'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('audit v3.4 skips disabled plugins in config.json, tracks hotHooks & heavyRules, and skillsPreset none returns empty', async () => {
+  assert.deepEqual(getSkillsForPreset('none'), []);
+  assert.equal(normalizeSkillsPreset('none'), 'none');
+  assert.equal(DEFAULT_PLUGIN_CONFIG.compressMode, 'local');
+  assert.equal(DEFAULT_PLUGIN_CONFIG.maxUnrangedKB, 80);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'caveman-audit34-'));
+  try {
+    fs.writeFileSync(path.join(tmp, 'config.json'), JSON.stringify({
+      plugins: {
+        'disabled-plug': { enabled: false },
+        'active-plug': { enabled: true }
+      }
+    }), 'utf-8');
+
+    const disDir = path.join(tmp, 'plugins', 'disabled-plug');
+    const actDir = path.join(tmp, 'plugins', 'active-plug');
+    fs.mkdirSync(path.join(disDir, 'rules'), { recursive: true });
+    fs.mkdirSync(path.join(disDir, 'skills', 'ghost-skill'), { recursive: true });
+    fs.mkdirSync(path.join(actDir, 'rules'), { recursive: true });
+    fs.writeFileSync(path.join(disDir, 'rules', 'AGENTS.md'), 'x'.repeat(8000), 'utf-8');
+    fs.writeFileSync(path.join(disDir, 'skills', 'ghost-skill', 'SKILL.md'), '---\nname: ghost-skill\ndescription: huge\n---\n', 'utf-8');
+    fs.writeFileSync(path.join(actDir, 'rules', 'AGENTS.md'), 'y'.repeat(4000), 'utf-8');
+    fs.writeFileSync(path.join(actDir, 'hooks.json'), JSON.stringify({
+      'hot-one': { enabled: true, PreInvocation: [{ type: 'command', command: 'node a.js' }] }
+    }), 'utf-8');
+
+    const report = await auditAntigravityOverheadAsync({ configDir: tmp });
+    assert.equal(report.disabledPluginsCount, 1);
+    assert.equal(report.skills.some((s) => s.name === 'ghost-skill'), false, 'disabled plugin skills must be skipped');
+    assert.equal(report.rules.some((r) => r.filePath.includes('disabled-plug')), false, 'disabled plugin rules must be skipped');
+    assert.equal(report.heavyRules.length, 1);
+    assert.equal(report.hotHooks.length, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Dashboard v3.4 renders Burn Split, Quick Hook Toggles, and 1-click Compress Heavy Rules', () => {
+  const html = buildDashboardHtml({
+    version: '3.4.0',
+    activeMode: 'full',
+    pluginInstalled: true,
+    quotaGuardEnabled: true,
+    quotaGuardPdfTextFirst: true,
+    watchdogEnabled: false,
+    skillsPreset: 'none',
+    cost7d: {
+      outputSavedTokens: 10000,
+      outputSavedUsd: 0.15,
+      cacheSavedUsd: 0.40,
+      totalSavedUsd: 0.55,
+      estimatedSpendUsd: 1.0,
+      actualInputUsd: 0.25,
+      actualCacheReadUsd: 0.20,
+      actualOutputUsd: 0.55,
+      outputSavingsRatio: 0.65,
+      pricing: { label: 'Pro-class' },
+      modelBreakdown: []
+    },
+    agg7d: { sessionsCount: 1, totalTurns: 5, inputTokens: 10000, cacheReadTokens: 80000, totalInputTokens: 90000, outputTokens: 5000, cacheHitRate: 0.89, daily: [] },
+    overheadSummary: { totalRuleTokens: 2000, totalSkillTokens: 300, skillsCount: 3, heavyRulesCount: 2, verboseSkillsCount: 1, mcpCount: 2, warnings: [] }
+  }, 'nonce340');
+
+  assert.match(html, /Quota Burn Split &amp; Next Best Action/);
+  assert.match(html, /Watchdog Hook: OFF \(0ms\)/);
+  assert.match(html, /PDF Text-First: ON/);
+  assert.match(html, /data-action="toggleSetting" data-key="quotaGuard\.pdfTextFirst"/);
+  assert.match(html, /Compress 2 Heavy Rule\(s\)/);
+  assert.match(html, /Switch to compact/);
+});
+
+test('SessionStart snapshot and hook emit compact <=250-token repo map and skip bloat dirs', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'caveman-snap-'));
+  try {
+    fs.writeFileSync(path.join(tmp, 'package.json'), JSON.stringify({
+      name: 'demo-app',
+      dependencies: { react: '^18.0.0' },
+      scripts: { lint: 'eslint .', test: 'node --test' }
+    }), 'utf-8');
+    fs.mkdirSync(path.join(tmp, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(tmp, 'node_modules', 'pkg'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'src', 'app.js'), 'export function main() {}\n', 'utf-8');
+    fs.writeFileSync(path.join(tmp, 'node_modules', 'pkg', 'index.js'), 'module.exports = 1;\n', 'utf-8');
+
+    const snap = buildWorkspaceSnapshot(tmp, { skipGit: true });
+    assert.ok(snap && snap.includes('[Caveman Repo Map]'));
+    assert.ok(snap.includes('Node+React'));
+    assert.ok(snap.includes('npm:lint,test'));
+    assert.ok(snap.includes('src/'));
+    assert.equal(snap.includes('node_modules'), false);
+    assert.ok(snap.length <= 950, 'snapshot must stay <=950 chars (~235 tokens)');
+
+    const hookPath = path.join(__dirname, '..', 'hooks', 'session-start.js');
+    const rOn = cp.spawnSync(process.execPath, [hookPath], {
+      input: JSON.stringify({ cwd: tmp }),
+      encoding: 'utf-8'
+    });
+    assert.equal(rOn.status, 0);
+    const outOn = JSON.parse(rOn.stdout);
+    assert.equal(outOn.injectSteps.length, 1);
+    assert.ok(outOn.injectSteps[0].systemMessage.systemMessage.includes('[Caveman Repo Map]'));
+
+    const rOff = cp.spawnSync(process.execPath, [hookPath], {
+      input: JSON.stringify({ cwd: tmp }),
+      env: { ...process.env, CAVEMAN_SESSION_MAP: '0' },
+      encoding: 'utf-8'
+    });
+    assert.equal(rOff.status, 0);
+    assert.deepEqual(JSON.parse(rOff.stdout), {});
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('MCP caveman_scan and caveman_check obey schema/output budgets and block destructive commands', async () => {
+  const schemaEstTokens = Math.round(JSON.stringify(CAVEMAN_TOOL_DEFS).length / 4);
+  assert.ok(schemaEstTokens < 350, `MCP tool schema should stay ultra-lean (got ~${schemaEstTokens} tok)`);
+
+  assert.equal(isDestructiveCommand('rm -rf /tmp/foo'), true);
+  assert.equal(isDestructiveCommand('git push origin main'), true);
+  assert.equal(isDestructiveCommand('git reset --hard HEAD~1'), true);
+  assert.equal(isDestructiveCommand('DROP TABLE users;'), true);
+  assert.equal(isDestructiveCommand('npm test'), false);
+  assert.equal(isDestructiveCommand('node --check extension.js'), false);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'caveman-mcp-'));
+  try {
+    fs.mkdirSync(path.join(tmp, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'src', 'auth.js'), [
+      'export function loginUser(id) {',
+      '  return id ? "ok" : "err";',
+      '}',
+      'class TokenStore {',
+      '  get() { return 1; }',
+      '}'
+    ].join('\n'), 'utf-8');
+    fs.writeFileSync(path.join(tmp, 'package-lock.json'), '{"loginUser": true}\n', 'utf-8');
+
+    const scanOut = runCavemanScan({
+      cwd: tmp,
+      ops: [
+        { op: 'tree' },
+        { op: 'grep', pattern: 'loginUser' },
+        { op: 'outline', paths: ['src/auth.js'] },
+        { op: 'slices', path: 'src/auth.js', start: 1, end: 3 }
+      ]
+    });
+    assert.ok(scanOut.includes('src/auth.js'));
+    assert.ok(scanOut.includes('L1: export function loginUser(id)'));
+    assert.ok(scanOut.includes('1|export function loginUser(id) {'));
+    assert.equal(scanOut.includes('package-lock.json:1'), false, 'grep must skip lockfiles');
+    assert.ok(scanOut.length <= 6000);
+
+    const checkOut = await runCavemanCheck({
+      cwd: tmp,
+      cmds: [
+        'node -e "console.log(\'all-good\')"',
+        'node -e "console.error(\'Error: boom\'); process.exit(2)"',
+        'git push origin main'
+      ]
+    });
+    assert.match(checkOut, /Checks: 1\/3 passed/);
+    assert.match(checkOut, /\[PASS\].*all-good/);
+    assert.match(checkOut, /\[FAIL exit 2\].*Error: boom/s);
+    assert.match(checkOut, /\[BLOCKED\] git push origin main/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('mcp/server.js handles JSON-RPC initialize, tools/list, and tools/call over stdio', () => {
+  const serverPath = path.join(__dirname, '..', 'mcp', 'server.js');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'caveman-mcp-rpc-'));
+  try {
+    fs.writeFileSync(path.join(tmp, 'hello.js'), 'function greet() { return "hi"; }\n', 'utf-8');
+    const rpcIn = [
+      JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } }),
+      JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+      JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'caveman_scan', arguments: { cwd: tmp, ops: [{ op: 'outline', path: 'hello.js' }] } }
+      })
+    ].join('\n') + '\n';
+
+    const res = cp.spawnSync(process.execPath, [serverPath], {
+      input: rpcIn,
+      encoding: 'utf-8',
+      timeout: 5000
+    });
+    assert.equal(res.status, 0);
+    const msgs = res.stdout.trim().split(/\r?\n/).map((l) => JSON.parse(l));
+    assert.equal(msgs.length, 3);
+    assert.equal(msgs[0].id, 1);
+    assert.equal(msgs[0].result.serverInfo.name, 'antigravity-caveman');
+    assert.equal(msgs[1].id, 2);
+    assert.deepEqual(msgs[1].result.tools.map((t) => t.name), ['caveman_scan', 'caveman_check']);
+    assert.equal(msgs[2].id, 3);
+    assert.ok(msgs[2].result.content[0].text.includes('L1: function greet()'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Dashboard v3.5 renders MCP Scan/Check and Session Map toggles', () => {
+  const html = buildDashboardHtml({
+    version: '3.5.0',
+    activeMode: 'compact',
+    pluginInstalled: true,
+    mcpEnabled: false,
+    sessionMapEnabled: true
+  }, 'nonce350');
+  assert.match(html, /MCP Scan\/Check: OFF \(0 tok\)/);
+  assert.match(html, /Session Map: ON/);
+  assert.match(html, /data-action="toggleSetting" data-key="mcp\.enabled"/);
+  assert.match(html, /data-action="toggleSetting" data-key="sessionMap\.enabled"/);
 });

@@ -15,6 +15,7 @@ const {
   MAX_COMPRESS_FILE_BYTES,
   normalizeIntensity,
   normalizeSkillsPreset,
+  normalizeLargeReadAction,
   buildCavemanBlock,
   upsertCavemanBlock,
   removeCavemanBlock,
@@ -34,6 +35,7 @@ const {
   estimateAggregateCostMetrics,
   formatUsd,
   buildSavingsCardMarkdown,
+  buildDashboardBodyHtml,
   buildDashboardHtml,
   auditAntigravityOverheadAsync,
   readQuotaGuardStats,
@@ -55,13 +57,16 @@ const AGENTS_MD           = path.join(GLOBAL_CONFIG_DIR, 'AGENTS.md');
 const GEMINI_MD           = path.join(os.homedir(), '.gemini', 'GEMINI.md');
 const GIT_MAX_BUFFER      = 10 * 1024 * 1024; // 10 MB
 const BRAKE_SIGNAL_FILE   = 'cold-brake-signal.json';
+const PLUGIN_DATA_DIR     = path.join(os.homedir(), '.gemini', 'antigravity', 'plugin_data', 'antigravity-caveman');
 const GUARD_STATS_FILE    = path.join(PLUGIN_DEST_DIR, 'guard-stats.json');
+const PLUGIN_DATA_STATS_FILE = path.join(PLUGIN_DATA_DIR, 'guard-stats.json');
 const LOG_SCAN_CACHE_MS   = 25000;
 const FOCUS_THROTTLE_MS   = 10000;
 const OVERHEAD_CACHE_MS   = 30000;
 
 let statsChannel = null;
 let dashboardPanel = null;
+let dashboardHtmlLoaded = false;
 let dashboardRangeDays = 7;
 let dashboardRenderSeq = 0;
 let lastDashboardFingerprint = '';
@@ -201,6 +206,23 @@ function removeFromAgentsMd() {
   }
 }
 
+function readLatestGuardStats() {
+  const dataStats = readQuotaGuardStats(PLUGIN_DATA_STATS_FILE);
+  const legacyStats = readQuotaGuardStats(GUARD_STATS_FILE);
+  if ((dataStats.blockedCount + dataStats.clampedCount) === 0 && (legacyStats.blockedCount + legacyStats.clampedCount) > 0) {
+    return legacyStats;
+  }
+  if ((legacyStats.lastBlockedAt || 0) > (dataStats.lastBlockedAt || 0)) {
+    return legacyStats;
+  }
+  return dataStats;
+}
+
+function resetAllGuardStats() {
+  resetQuotaGuardStats(PLUGIN_DATA_STATS_FILE);
+  resetQuotaGuardStats(GUARD_STATS_FILE);
+}
+
 // ── Settings & Status bar ──────────────────────────────────────────────────
 function getExtensionConfig() {
   const cfg = vscode.workspace.getConfiguration('antigravityCaveman');
@@ -208,45 +230,89 @@ function getExtensionConfig() {
     defaultIntensity: normalizeIntensity(cfg.get('defaultIntensity', 'full')),
     silentMode: Boolean(cfg.get('silentMode', false)),
     skillsPreset: normalizeSkillsPreset(cfg.get('skills.preset', 'core')),
-    compressMode: cfg.get('compress.mode', 'auto'),
+    compressMode: cfg.get('compress.mode', 'local'),
     quotaGuardEnabled: cfg.get('quotaGuard.enabled', true),
-    maxUnrangedKB: cfg.get('quotaGuard.maxUnrangedKB', 350),
-    maxDataDumpKB: cfg.get('quotaGuard.maxDataDumpKB', 100),
+    quotaGuardLargeReadAction: normalizeLargeReadAction(cfg.get('quotaGuard.largeReadAction', 'clamp')),
+    quotaGuardPdfTextFirst: cfg.get('quotaGuard.pdfTextFirst', true),
+    mcpEnabled: cfg.get('mcp.enabled', true),
+    sessionMapEnabled: cfg.get('sessionMap.enabled', true),
+    maxUnrangedKB: cfg.get('quotaGuard.maxUnrangedKB', 80),
+    maxDataDumpKB: cfg.get('quotaGuard.maxDataDumpKB', 48),
     imageGuardSessionKB: cfg.get('quotaGuard.imageGuardSessionKB', 500),
     quotaGuardAllowPatterns: cfg.get('quotaGuard.allowPatterns', []),
     quotaGuardBlockPatterns: cfg.get('quotaGuard.extraBlockPatterns', []),
     watchdogEnabled: cfg.get('watchdog.enabled', true),
+    watchdogModeSync: cfg.get('watchdog.modeSync', true),
     watchdogVerbosity: cfg.get('watchdog.verbosity', 'quiet'),
     watchdogTier1KB: cfg.get('watchdog.tier1KB', 700),
     watchdogTier2KB: cfg.get('watchdog.tier2KB', 1150),
     watchdogTurnWarn: cfg.get('watchdog.turnWarn', 30),
     coldCacheAction: cfg.get('watchdog.coldCacheAction', 'off'),
-    coldBrakeEnabled: cfg.get('watchdog.coldBrakeEnabled', false),
     coldBrakeMinTokens: cfg.get('watchdog.coldBrakeMinTokens', 120000),
-    autoHandoffEnabled: cfg.get('watchdog.autoHandoffEnabled', false),
     showSessionSize: cfg.get('statusBar.showSessionSize', true),
     statusBarHighlightHealth: Boolean(cfg.get('statusBar.highlightHealth', false))
   };
 }
 
-async function migrateLegacyColdCacheSettings() {
+function syncPluginHooksJson(extCfg) {
+  const hooksPath = path.join(PLUGIN_DEST_DIR, 'hooks.json');
+  if (!fs.existsSync(hooksPath)) return;
   try {
-    const cfg = vscode.workspace.getConfiguration('antigravityCaveman');
-    const actionInspect = cfg.inspect('watchdog.coldCacheAction');
-    const hasExplicitAction = Boolean(
-      actionInspect && (actionInspect.globalValue !== undefined || actionInspect.workspaceValue !== undefined)
-    );
-    if (hasExplicitAction) return;
+    const raw = fs.readFileSync(hooksPath, 'utf-8');
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return;
+    let changed = false;
 
-    const legacyBrake = cfg.get('watchdog.coldBrakeEnabled', false);
-    const legacyAuto = cfg.get('watchdog.autoHandoffEnabled', false);
-    if (legacyBrake) {
-      const migrated = legacyAuto ? 'auto-new-chat' : 'ask';
-      await cfg.update('watchdog.coldCacheAction', migrated, vscode.ConfigurationTarget.Global);
-      writePluginConfigFile();
+    const wantSessionMap = Boolean(extCfg.sessionMapEnabled);
+    if (parsed['caveman-session-map'] && parsed['caveman-session-map'].enabled !== wantSessionMap) {
+      parsed['caveman-session-map'].enabled = wantSessionMap;
+      changed = true;
+    }
+
+    const wantQuotaGuard = Boolean(extCfg.quotaGuardEnabled);
+    if (parsed['caveman-quota-guard'] && parsed['caveman-quota-guard'].enabled !== wantQuotaGuard) {
+      parsed['caveman-quota-guard'].enabled = wantQuotaGuard;
+      changed = true;
+    }
+
+    const wantWatchdog = Boolean(extCfg.watchdogEnabled && (!extCfg.silentMode || extCfg.watchdogModeSync));
+    if (parsed['caveman-context-watchdog'] && parsed['caveman-context-watchdog'].enabled !== wantWatchdog) {
+      parsed['caveman-context-watchdog'].enabled = wantWatchdog;
+      changed = true;
+    }
+
+    if (changed) {
+      fs.writeFileSync(hooksPath, JSON.stringify(parsed, null, 2) + '\n', 'utf-8');
     }
   } catch (_) {
-    // Ignore migration errors
+    // Ignore malformed hooks.json
+  }
+}
+
+function syncPluginMcpConfig(extCfg) {
+  const mcpPath = path.join(PLUGIN_DEST_DIR, 'mcp_config.json');
+  try {
+    const desired = extCfg.mcpEnabled
+      ? {
+          mcpServers: {
+            caveman: {
+              command: 'node',
+              args: ['${PLUGIN_ROOT}/mcp/server.js'],
+              tools: {
+                caveman_scan: { eager: true },
+                caveman_check: { eager: true }
+              }
+            }
+          }
+        }
+      : { mcpServers: {} };
+    const nextRaw = JSON.stringify(desired, null, 2) + '\n';
+    const curRaw = fs.existsSync(mcpPath) ? fs.readFileSync(mcpPath, 'utf-8') : '';
+    if (curRaw !== nextRaw) {
+      fs.writeFileSync(mcpPath, nextRaw, 'utf-8');
+    }
+  } catch (_) {
+    // Ignore mcp_config.json sync failures
   }
 }
 
@@ -259,23 +325,28 @@ function writePluginConfigFile() {
       skillsPreset: extCfg.skillsPreset,
       statusBarHighlightHealth: extCfg.statusBarHighlightHealth,
       quotaGuardEnabled: extCfg.quotaGuardEnabled,
+      quotaGuardLargeReadAction: extCfg.quotaGuardLargeReadAction,
+      quotaGuardPdfTextFirst: extCfg.quotaGuardPdfTextFirst,
+      mcpEnabled: extCfg.mcpEnabled,
+      sessionMapEnabled: extCfg.sessionMapEnabled,
       maxUnrangedKB: extCfg.maxUnrangedKB,
       maxDataDumpKB: extCfg.maxDataDumpKB,
       imageGuardSessionKB: extCfg.imageGuardSessionKB,
       quotaGuardAllowPatterns: Array.isArray(extCfg.quotaGuardAllowPatterns) ? extCfg.quotaGuardAllowPatterns : [],
       quotaGuardBlockPatterns: Array.isArray(extCfg.quotaGuardBlockPatterns) ? extCfg.quotaGuardBlockPatterns : [],
       watchdogEnabled: extCfg.watchdogEnabled,
+      watchdogModeSync: extCfg.watchdogModeSync,
       watchdogVerbosity: extCfg.watchdogVerbosity,
       watchdogTier1KB: extCfg.watchdogTier1KB,
       watchdogTier2KB: extCfg.watchdogTier2KB,
       watchdogTurnWarn: extCfg.watchdogTurnWarn,
       coldCacheAction: extCfg.coldCacheAction,
-      coldBrakeEnabled: extCfg.coldBrakeEnabled,
       coldBrakeMinTokens: extCfg.coldBrakeMinTokens,
-      autoHandoffEnabled: extCfg.autoHandoffEnabled,
       compressMode: extCfg.compressMode
     };
     fs.writeFileSync(path.join(PLUGIN_DEST_DIR, 'config.json'), JSON.stringify(pluginCfg, null, 2) + '\n', 'utf-8');
+    syncPluginHooksJson(extCfg);
+    syncPluginMcpConfig(extCfg);
   } catch (_) {
     // Ignore config sync failures
   }
@@ -300,7 +371,7 @@ function pruneRemovedFiles(srcDir, destDir) {
 
 function syncNativePluginFiles(extensionPath) {
   fs.mkdirSync(PLUGIN_DEST_DIR, { recursive: true });
-  const itemsToCopy = ['plugin.json', 'hooks.json', 'icon.png', 'hooks', 'lib'];
+  const itemsToCopy = ['plugin.json', 'hooks.json', 'mcp_config.json', 'icon.png', 'hooks', 'lib', 'mcp'];
   for (const item of itemsToCopy) {
     const src = path.join(extensionPath, item);
     const dest = path.join(PLUGIN_DEST_DIR, item);
@@ -326,10 +397,11 @@ function autoSyncInstalledPlugin(extensionPath) {
 
     if (pluginInstalled) {
       const installed = JSON.parse(fs.readFileSync(destManifestPath, 'utf-8'));
-      const requiredSubmodules = ['config.js', 'modes.js', 'quota.js', 'savings.js', 'transcript.js', 'watchdog.js'];
+      const requiredSubmodules = ['config.js', 'modes.js', 'quota.js', 'savings.js', 'transcript.js', 'watchdog.js', 'snapshot.js', 'mcp.js'];
       const missingSubmodule = requiredSubmodules.some(
         (file) => !fs.existsSync(path.join(PLUGIN_DEST_DIR, 'lib', file))
-      );
+      ) || !fs.existsSync(path.join(PLUGIN_DEST_DIR, 'mcp', 'server.js'))
+        || !fs.existsSync(path.join(PLUGIN_DEST_DIR, 'hooks', 'session-start.js'));
       if (installed.version !== bundled.version || missingSubmodule) {
         versionChanged = true;
         syncNativePluginFiles(extensionPath);
@@ -375,8 +447,8 @@ async function updateStatusBar(bar, opts = {}) {
         if (latest) {
           const tail = await readTailSessionMetricsAsync(latest);
           if (tail) {
-            const trackCold = extCfg.coldCacheAction !== 'off';
-            isCold = trackCold && isSessionCacheCold(tail.lastTimestampMs, tail.lastContextTokens);
+            // Always show passive cold-cache badge when heavy session is >=4m idle (0 tokens, zero interruptions)
+            isCold = isSessionCacheCold(tail.lastTimestampMs, tail.lastContextTokens);
             sessionSuffix = formatSessionBadge(tail.fileSizeBytes, tail.lastContextTokens, tail.lastCacheHitRate, isCold);
             health = getSessionHealthLevel(tail.lastContextTokens, tail.lastCacheHitRate, {
               tier1Tokens: Math.round((extCfg.watchdogTier1KB / 4.5) * 1000),
@@ -468,6 +540,7 @@ async function openSettingsSubmenu(extCfg) {
     { label: '📊 Show Session Stats', command: 'caveman.showStats' },
     { label: '📋 Copy Savings Card', command: 'caveman.copySavingsCard' },
     { label: '🩺 Audit Token Overhead', command: 'caveman.auditOverhead' },
+    { label: '🗜️ Compress Heavy Always-On Rules', command: 'caveman.compressHeavyRules' },
     { label: '✂️ Trim Verbose Skill Descriptions', command: 'caveman.trimSkillDescriptions' },
     { label: '🛡️ Install/Update Quota Guard Plugin', command: 'caveman.installPlugin' }
   ];
@@ -757,7 +830,7 @@ async function compressActiveFile(extensionPath, targetUri) {
     return;
   }
 
-  const compressMode = getExtensionConfig().compressMode || 'auto';
+  const compressMode = getExtensionConfig().compressMode || 'local';
   let python = null;
   let useNodeLocal = compressMode === 'local';
 
@@ -1156,10 +1229,10 @@ async function showStatsCommand(context) {
         }
       }
 
-      const guardStats = readQuotaGuardStats(GUARD_STATS_FILE);
-      if (guardStats.blockedCount > 0) {
+      const guardStats = readLatestGuardStats();
+      if (guardStats.blockedCount > 0 || guardStats.clampedCount > 0) {
         channel.appendLine('----------------------------------------');
-        channel.appendLine(`Quota Guard blocks: ${guardStats.blockedCount} (~${guardStats.estTokensAvoided.toLocaleString()} tokens avoided)`);
+        channel.appendLine(`Quota Guard: ${guardStats.blockedCount} blocked · ${guardStats.clampedCount} clamped (~${guardStats.estTokensAvoided.toLocaleString()} tokens avoided)`);
       }
       channel.appendLine('========================================');
     } catch (err) {
@@ -1212,6 +1285,7 @@ async function collectDashboardTelemetry(extensionPath, rangeDays = dashboardRan
     ? estimateCostMetrics({
         inputTokens: sessionStats.inputTokens,
         cacheReadTokens: sessionStats.cacheReadTokens,
+        cacheWriteTokens: sessionStats.cacheWriteTokens,
         outputTokens: sessionStats.outputTokens,
         mode: activeMode,
         model: modelHint
@@ -1221,7 +1295,7 @@ async function collectDashboardTelemetry(extensionPath, rangeDays = dashboardRan
     ? estimateAggregateCostMetrics(agg7d, activeMode, modelHint)
     : null;
 
-  const guardStats = readQuotaGuardStats(GUARD_STATS_FILE);
+  const guardStats = readLatestGuardStats();
   let overheadSummary = null;
   const nowMs = Date.now();
   if (!opts.bypassOverheadCache && overheadCache.data && (nowMs - overheadCache.ts) < OVERHEAD_CACHE_MS) {
@@ -1241,6 +1315,10 @@ async function collectDashboardTelemetry(extensionPath, rangeDays = dashboardRan
         totalRuleTokens: audit.totalRuleTokens,
         totalSkillTokens: audit.totalSkillTokens,
         skillsCount: audit.skills.length,
+        heavyRulesCount: Array.isArray(audit.heavyRules) ? audit.heavyRules.length : 0,
+        verboseSkillsCount: audit.skills.filter((s) => s.estTokens >= 100).length,
+        hotHooksCount: Array.isArray(audit.hotHooks) ? audit.hotHooks.length : 0,
+        disabledPluginsCount: Number(audit.disabledPluginsCount || 0),
         mcpCount: audit.mcpServers.length,
         warnings: audit.warnings
       };
@@ -1253,6 +1331,11 @@ async function collectDashboardTelemetry(extensionPath, rangeDays = dashboardRan
     activeMode,
     silentMode: extCfg.silentMode,
     skillsPreset: extCfg.skillsPreset,
+    quotaGuardEnabled: extCfg.quotaGuardEnabled,
+    quotaGuardPdfTextFirst: extCfg.quotaGuardPdfTextFirst,
+    mcpEnabled: extCfg.mcpEnabled,
+    sessionMapEnabled: extCfg.sessionMapEnabled,
+    watchdogEnabled: extCfg.watchdogEnabled,
     watchdogVerbosity: extCfg.watchdogVerbosity,
     coldCacheAction: extCfg.coldCacheAction,
     pluginInstalled,
@@ -1297,11 +1380,13 @@ async function openDashboardCommand(context, bar) {
     );
     dashboardPanel.onDidDispose(() => {
       dashboardPanel = null;
+      dashboardHtmlLoaded = false;
       lastDashboardFingerprint = '';
     }, null, context.subscriptions);
 
     dashboardPanel.onDidChangeViewState((e) => {
       if (e.webviewPanel.visible) {
+        dashboardHtmlLoaded = false;
         renderDashboard(context.extensionPath, { forceHtml: true }).catch(() => {});
       }
     }, null, context.subscriptions);
@@ -1322,34 +1407,83 @@ async function openDashboardCommand(context, bar) {
         dashboardRangeDays = Number(msg.days);
         await renderDashboard(context.extensionPath);
       } else if (msg.action === 'resetGuardStats') {
-        resetQuotaGuardStats(GUARD_STATS_FILE);
+        resetAllGuardStats();
+        await renderDashboard(context.extensionPath);
+      } else if (msg.action === 'toggleSetting' && typeof msg.key === 'string') {
+        const allowed = new Set(['mcp.enabled', 'sessionMap.enabled', 'quotaGuard.enabled', 'quotaGuard.pdfTextFirst', 'watchdog.enabled']);
+        if (allowed.has(msg.key)) {
+          const cfg = vscode.workspace.getConfiguration('antigravityCaveman');
+          const next = !Boolean(cfg.get(msg.key, true));
+          await cfg.update(msg.key, next, vscode.ConfigurationTarget.Global);
+          writePluginConfigFile();
+          startColdBrakeWatcher(context);
+          await updateStatusBar(bar, { force: true });
+          await renderDashboard(context.extensionPath);
+          notifyQuiet(`⚙️ ${msg.key}: ${next ? 'ON' : 'OFF'}`);
+        }
+      } else if (msg.action === 'allowGuardPattern' && typeof msg.pattern === 'string') {
+        await addGuardAllowPattern(msg.pattern);
         await renderDashboard(context.extensionPath);
       } else if (msg.action === 'copySavingsCard') {
         await copySavingsCardCommand(context.extensionPath);
       } else if (msg.action === 'runCommand' && typeof msg.command === 'string' && msg.command.startsWith('caveman.')) {
         await vscode.commands.executeCommand(msg.command);
-        await renderDashboard(context.extensionPath, { bypassOverheadCache: true, forceHtml: true });
+        await renderDashboard(context.extensionPath, { bypassOverheadCache: true });
       } else if (msg.action === 'refresh') {
-        await renderDashboard(context.extensionPath, { bypassOverheadCache: true, forceHtml: true, forceScan: true });
+        await renderDashboard(context.extensionPath, { bypassOverheadCache: true, forceScan: true });
       } else if (msg.action === 'openExternal' && typeof msg.url === 'string' && /^https:\/\//i.test(msg.url)) {
         await vscode.env.openExternal(vscode.Uri.parse(msg.url));
       }
     }, null, context.subscriptions);
   }
 
-  await renderDashboard(context.extensionPath, { bypassOverheadCache: true, forceHtml: true, forceScan: true });
+  await renderDashboard(context.extensionPath, { bypassOverheadCache: true, forceHtml: !dashboardHtmlLoaded, forceScan: true });
+}
+
+async function addGuardAllowPattern(rawPattern) {
+  const cleaned = String(rawPattern || '').replace(/[\r\n\0]/g, '').trim().slice(0, 120);
+  if (!cleaned) return;
+  const wsPath = getWorkspacePath();
+  if (wsPath) {
+    const ignoreFile = path.join(wsPath, '.cavemanignore');
+    try {
+      const existing = fs.existsSync(ignoreFile) ? fs.readFileSync(ignoreFile, 'utf-8') : '';
+      const lines = existing.split(/\r?\n/).map((l) => l.trim());
+      if (!lines.includes(cleaned)) {
+        const prefix = existing && !existing.endsWith('\n') ? '\n' : '';
+        fs.writeFileSync(ignoreFile, `${existing}${prefix}${cleaned}\n`, 'utf-8');
+        notifyQuiet(`✅ Added "${cleaned}" to .cavemanignore`, 4000);
+      } else {
+        notifyQuiet(`ℹ️ "${cleaned}" already in .cavemanignore`, 3000);
+      }
+      return;
+    } catch (_) {
+      // Fallback to global allowPatterns setting
+    }
+  }
+  const cfg = vscode.workspace.getConfiguration('antigravityCaveman');
+  const current = Array.isArray(cfg.get('quotaGuard.allowPatterns', [])) ? cfg.get('quotaGuard.allowPatterns', []) : [];
+  if (!current.includes(cleaned)) {
+    await cfg.update('quotaGuard.allowPatterns', [...current, cleaned], vscode.ConfigurationTarget.Global);
+    writePluginConfigFile();
+    notifyQuiet(`✅ Added "${cleaned}" to quotaGuard.allowPatterns`, 4000);
+  }
 }
 
 async function renderDashboard(extensionPath, opts = {}) {
   if (!dashboardPanel) return;
   const seq = ++dashboardRenderSeq;
-  const nonce = crypto.randomBytes(16).toString('hex');
   const data = await collectDashboardTelemetry(extensionPath, dashboardRangeDays, opts);
   if (!dashboardPanel || seq !== dashboardRenderSeq) return;
   const fingerprint = JSON.stringify([
     data.activeMode,
     data.silentMode,
     data.skillsPreset,
+    data.quotaGuardEnabled,
+    data.quotaGuardPdfTextFirst,
+    data.mcpEnabled,
+    data.sessionMapEnabled,
+    data.watchdogEnabled,
     data.watchdogVerbosity,
     data.coldCacheAction,
     data.pluginInstalled,
@@ -1361,11 +1495,22 @@ async function renderDashboard(extensionPath, opts = {}) {
     data.sessionStats ? data.sessionStats.lastContextTokens : 0,
     data.agg7d ? data.agg7d.totalTurns : 0,
     data.guardStats ? data.guardStats.blockedCount : 0,
+    data.guardStats ? data.guardStats.clampedCount : 0,
+    data.guardStats ? data.guardStats.lastBlockedAt : 0,
     data.overheadSummary ? data.overheadSummary.totalSkillTokens : 0
   ]);
-  if (!opts.forceHtml && fingerprint === lastDashboardFingerprint) return;
+  if (!opts.forceHtml && dashboardHtmlLoaded && fingerprint === lastDashboardFingerprint) return;
   lastDashboardFingerprint = fingerprint;
-  dashboardPanel.webview.html = buildDashboardHtml(data, nonce);
+  if (!dashboardHtmlLoaded || opts.forceHtml) {
+    const nonce = crypto.randomBytes(16).toString('hex');
+    dashboardPanel.webview.html = buildDashboardHtml(data, nonce);
+    dashboardHtmlLoaded = true;
+  } else {
+    dashboardPanel.webview.postMessage({
+      type: 'updateBody',
+      bodyHtml: buildDashboardBodyHtml(data)
+    });
+  }
 }
 
 async function copyHandoffCommand() {
@@ -1401,6 +1546,63 @@ async function copyHandoffCommand() {
     notifyQuiet(`🔄 Fresh-Chat Handoff copied (~${handoff.estTokens} tok${ctxNote}). Paste in new chat.`, 4500);
   } catch (err) {
     vscode.window.showErrorMessage(`❌ Failed to build handoff summary: ${err.message}`);
+  }
+}
+
+async function compressHeavyRulesCommand() {
+  const report = await auditAntigravityOverheadAsync({
+    configDir: GLOBAL_CONFIG_DIR,
+    agentsSkillsDir: path.join(os.homedir(), '.agents', 'skills'),
+    workspacePath: getWorkspacePath()
+  });
+
+  const heavy = (report.heavyRules || []).filter((r) => isCompressibleFile(r.filePath) && !isSensitiveCompressPath(r.filePath));
+  if (heavy.length === 0) {
+    notifyQuiet('🦖 All always-on rule files are already compact (<800 tok/turn).');
+    return;
+  }
+
+  const picks = await vscode.window.showQuickPick(
+    heavy.map((r) => ({
+      label: path.basename(r.filePath),
+      description: `~${r.estTokens} tok/turn (${Math.round(r.bytes / 1024)} KB)`,
+      detail: r.filePath,
+      picked: r.estTokens >= 1500,
+      rule: r
+    })),
+    {
+      canPickMany: true,
+      title: '🗜️ Compress Heavy Always-On Rules (offline, 0 tokens, backups saved)',
+      placeHolder: 'Select rule files to compress locally'
+    }
+  );
+  if (!picks || picks.length === 0) return;
+
+  let compressedCount = 0;
+  let totalSavedTokens = 0;
+
+  for (const item of picks) {
+    try {
+      const fp = item.rule.filePath;
+      const beforeBytes = fs.statSync(fp).size;
+      const res = runNodeLocalCompress(fp);
+      if (res.changed) {
+        const afterBytes = fs.statSync(fp).size;
+        compressedCount++;
+        totalSavedTokens += Math.max(0, Math.round((beforeBytes - afterBytes) / 4));
+      }
+    } catch (_) {
+      // Skip unwritable or unvalidated files
+    }
+  }
+
+  overheadCache = { data: null, ts: 0 };
+  if (compressedCount === 0) {
+    notifyQuiet('🦖 Selected rule files were already dense — no changes needed.');
+  } else {
+    vscode.window.showInformationMessage(
+      `🗜️ Compressed ${compressedCount} rule file(s): saved ~${totalSavedTokens} tokens/turn (~${totalSavedTokens * 20} tok per 20-turn chat).`
+    );
   }
 }
 
@@ -1486,9 +1688,9 @@ async function runNewChatHandoffFromSignal(signal, ctxK) {
   });
 
   const createdId = signal.autoCreatedId || await createHandoffConversation(handoff.text, {
-    lsAddress: signal.lsAddress,
-    csrfToken: signal.csrfToken,
-    projectId: signal.projectId
+    lsAddress: signal.lsAddress || process.env.ANTIGRAVITY_LS_ADDRESS,
+    csrfToken: process.env.ANTIGRAVITY_CSRF_TOKEN,
+    projectId: signal.projectId || process.env.ANTIGRAVITY_PROJECT_ID
   });
   await vscode.env.clipboard.writeText(handoff.text);
 
@@ -1564,7 +1766,8 @@ async function toggleSilentModeCommand(context, bar) {
 async function configureSkillsPresetCommand(extensionPath) {
   const current = getExtensionConfig().skillsPreset || 'core';
   const options = [
-    { key: 'minimal', label: '⚡ minimal — 1 skill (caveman only, lowest per-turn prompt overhead)' },
+    { key: 'none', label: '🚫 none — 0 skills (0 frontmatter tokens/turn; control via Status Bar/Dashboard)' },
+    { key: 'minimal', label: '⚡ minimal — 1 skill (caveman only, lowest slash-command overhead)' },
     { key: 'core', label: '📦 core — 3 skills (caveman, commit, review — default)' },
     { key: 'all', label: '🧰 all — all 7 skills (+ compress, cavecrew, help, stats)' }
   ].map((o) => ({
@@ -1601,7 +1804,7 @@ function claimBrakeSignalAtomically(signalPath) {
   } catch (_) {
     return null;
   } finally {
-    // Always wipe claimed signal file (containing csrfToken) immediately from disk
+    // Wipe claimed signal file immediately from disk
     try { fs.unlinkSync(claimedPath); } catch (_) { /* ignore */ }
   }
 }
@@ -1752,6 +1955,12 @@ async function auditOverheadCommand(context) {
     if (report.mcpServers.length > 0) {
       channel.appendLine(`Enabled MCP servers:        ${report.mcpServers.length} (${report.mcpServers.map((m) => m.name).join(', ')})`);
     }
+    if (report.hotHooks && report.hotHooks.length > 0) {
+      channel.appendLine(`Active hot-path hooks:      ${report.hotHooks.length} (${report.hotHooks.map((h) => `${h.plugin}/${h.hook}`).join(', ')})`);
+    }
+    if (report.disabledPluginsCount > 0) {
+      channel.appendLine(`Disabled plugins skipped:   ${report.disabledPluginsCount}`);
+    }
     if (report.sessionSummary) {
       const avgCachePct = (report.sessionSummary.avgCacheHitRate * 100).toFixed(1);
       channel.appendLine(`Recent sessions (${report.sessionSummary.sessionsAnalyzed}):       ${avgCachePct}% avg Cache Hit | ${report.sessionSummary.heavySessions} heavy (>150k)`);
@@ -1819,7 +2028,6 @@ function activate(context) {
     autoSyncInstalledPlugin(context.extensionPath);
     pruneStaleBrakeSignalFile();
   });
-  migrateLegacyColdCacheSettings().catch(() => {});
 
   const bar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
   bar.command = 'caveman.menu';
@@ -1944,6 +2152,10 @@ function activate(context) {
   );
 
   context.subscriptions.push(
+    vscode.commands.registerCommand('caveman.compressHeavyRules', compressHeavyRulesCommand)
+  );
+
+  context.subscriptions.push(
     vscode.commands.registerCommand('caveman.trimSkillDescriptions', trimSkillDescriptionsCommand)
   );
 
@@ -1959,6 +2171,7 @@ function deactivate() {
   if (dashboardPanel) {
     try { dashboardPanel.dispose(); } catch (_) { /* ignore */ }
     dashboardPanel = null;
+    dashboardHtmlLoaded = false;
   }
   stopColdBrakeWatcher();
   brakeWatcherDisposableRegistered = false;

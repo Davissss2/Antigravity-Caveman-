@@ -4,11 +4,10 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { evaluateWatchdog, pruneStaleWatchdogStates } = require('../lib/watchdog');
-const { evaluateModeSync, parseIntensity } = require('../lib/modes');
-const { loadPluginConfig, normalizeColdCacheAction, normalizeWatchdogVerbosity } = require('../lib/config');
 
-const STATE_SUBDIR = path.join(os.tmpdir(), 'caveman-watchdog');
+const STATE_SUBDIR = process.env.PLUGIN_DATA
+  ? path.join(process.env.PLUGIN_DATA, 'watchdog')
+  : path.join(os.tmpdir(), 'caveman-watchdog');
 
 function readStdin() {
   return new Promise((resolve) => {
@@ -69,7 +68,7 @@ function pruneStaleBrakeSignal(signalPath, maxAgeMs = 30000, nowMs = Date.now())
   }
 }
 
-function readActiveIntensity(prevState) {
+function readActiveIntensity(prevState, parseIntensity) {
   const candidates = process.env.CAVEMAN_AGENTS_PATH
     ? [process.env.CAVEMAN_AGENTS_PATH]
     : [
@@ -142,15 +141,6 @@ function readSessionStartMs(transcriptPath) {
 }
 
 async function main() {
-  const cfg = loadPluginConfig(path.join(__dirname, '..', 'config.json'));
-  const watchdogEnabled = process.env.CAVEMAN_WATCHDOG !== '0' && cfg.watchdogEnabled;
-  const modeSyncEnabled = process.env.CAVEMAN_MODE_SYNC !== '0';
-
-  if (!watchdogEnabled && !modeSyncEnabled) {
-    process.stdout.write('{}');
-    return;
-  }
-
   const raw = await readStdin();
   if (!raw.trim()) {
     process.stdout.write('{}');
@@ -165,12 +155,37 @@ async function main() {
     return;
   }
 
+  // Ultra-fast zero-I/O exit on intra-turn tool-loop continuations (invocationNum > 0).
+  // Real Antigravity sends invocationNum=0 at every user turn start and 1,2,3... after tool calls.
+  // Only sample mid-loop context bloat every 5th round; skip config/modeSync/coldCache/disk completely otherwise.
+  const invocationNum = Number(payload.invocationNum || 0);
+  const isIntraTurnLoop = invocationNum > 0 && typeof payload.initialNumSteps === 'number';
+  if (isIntraTurnLoop && (invocationNum % 5 !== 0)) {
+    process.stdout.write('{}');
+    return;
+  }
+
+  const { loadPluginConfig, normalizeColdCacheAction, normalizeWatchdogVerbosity } = require('../lib/config');
+  const cfg = loadPluginConfig(path.join(__dirname, '..', 'config.json'));
+  const watchdogEnabled = process.env.CAVEMAN_WATCHDOG !== '0' && cfg.watchdogEnabled;
+  const modeSyncEnabled = !isIntraTurnLoop && process.env.CAVEMAN_MODE_SYNC !== '0' && cfg.watchdogModeSync !== false;
+
+  if (!watchdogEnabled && !modeSyncEnabled) {
+    process.stdout.write('{}');
+    return;
+  }
+
+  const { evaluateWatchdog, pruneStaleWatchdogStates } = require('../lib/watchdog');
+  const { evaluateModeSync, parseIntensity } = require('../lib/modes');
+
   const stateFile = getStateFile(payload.conversationId || payload.transcriptPath);
   const signalPath = process.env.CAVEMAN_BRAKE_SIGNAL_PATH
     || path.join(__dirname, '..', 'cold-brake-signal.json');
-  pruneStaleBrakeSignal(signalPath);
+  if (!isIntraTurnLoop) {
+    pruneStaleBrakeSignal(signalPath);
+  }
   const { exists: stateExisted, state: prevState } = readState(stateFile);
-  if (!stateExisted && fs.existsSync(STATE_SUBDIR)) {
+  if (!stateExisted && !isIntraTurnLoop && fs.existsSync(STATE_SUBDIR)) {
     // Prune orphaned watchdog temp files (>7d) inside dedicated subdir (never scans whole %TEMP%)
     pruneStaleWatchdogStates(STATE_SUBDIR);
   }
@@ -180,20 +195,30 @@ async function main() {
     ? 'off'
     : normalizeWatchdogVerbosity(process.env.CAVEMAN_WATCHDOG_VERBOSITY || cfg.watchdogVerbosity);
 
-  let coldCacheAction = normalizeColdCacheAction(
-    process.env.CAVEMAN_COLD_CACHE_ACTION || cfg.coldCacheAction,
-    cfg.coldBrakeEnabled,
-    cfg.autoHandoffEnabled
-  );
+  let coldCacheAction = isIntraTurnLoop
+    ? 'off'
+    : normalizeColdCacheAction(
+        process.env.CAVEMAN_COLD_CACHE_ACTION || cfg.coldCacheAction,
+        cfg.coldBrakeEnabled,
+        cfg.autoHandoffEnabled
+      );
   if (process.env.CAVEMAN_COLD_BRAKE === '0' || (silentMode && !process.env.CAVEMAN_COLD_CACHE_ACTION)) {
     coldCacheAction = 'off';
   }
 
-  const { activeIntensity, agentsMtimeMs, agentsSize, agentsPath } = readActiveIntensity(prevState);
+  const { activeIntensity, agentsMtimeMs, agentsSize, agentsPath } = modeSyncEnabled
+    ? readActiveIntensity(prevState, parseIntensity)
+    : {
+        activeIntensity: prevState.lastIntensity && prevState.lastIntensity !== 'off' ? prevState.lastIntensity : null,
+        agentsMtimeMs: Number(prevState.agentsMtimeMs || 0),
+        agentsSize: Number(prevState.agentsSize || 0),
+        agentsPath: prevState.agentsPath || ''
+      };
 
   const modeSync = modeSyncEnabled
     ? evaluateModeSync(prevState, activeIntensity, {
-        invocationNum: payload.invocationNum,
+        invocationNum,
+        initialNumSteps: payload.initialNumSteps,
         agentsMtimeMs,
         sessionStartMs: prevState.lastIntensity ? 0 : readSessionStartMs(payload.transcriptPath)
       })
@@ -308,7 +333,7 @@ async function main() {
     }
 
     // Signal the VS Code extension to display interactive prompt or auto-copy handoff (0 polling).
-    // Omit csrfToken from disk whenever auto-handoff already succeeded.
+    // Security: NEVER write csrfToken to disk (POSIX mode 0o600 is ignored on Windows ACLs).
     const idleMin = tailMetrics && tailMetrics.lastTimestampMs
       ? Math.max(1, Math.round((Date.now() - tailMetrics.lastTimestampMs) / 60000))
       : 4;
@@ -323,7 +348,6 @@ async function main() {
       pendingPrompt: payload.lastUserInput || '',
       autoCreatedId: createdId,
       lsAddress: createdId ? '' : (process.env.ANTIGRAVITY_LS_ADDRESS || ''),
-      csrfToken: createdId ? '' : (process.env.ANTIGRAVITY_CSRF_TOKEN || ''),
       projectId: createdId ? '' : (process.env.ANTIGRAVITY_PROJECT_ID || '')
     });
 
